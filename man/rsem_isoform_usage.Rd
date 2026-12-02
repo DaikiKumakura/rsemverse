@@ -7,7 +7,9 @@
 rsem_isoform_usage(
   x,
   tx2gene = attr(x, "tx2gene", exact = TRUE),
-  min_share = 0.05
+  min_share = 0.05,
+  min_gene_tpm = 0,
+  allow_partial = FALSE
 )
 }
 \arguments{
@@ -17,11 +19,18 @@ rsem_isoform_usage(
 that \code{\link[=rsem_read]{rsem_read()}} sets.}
 
 \item{min_share}{A transcript counts as expressed when its share is at least this (default 0.05).}
+
+\item{min_gene_tpm}{Minimum gene TPM for computing usage statistics.}
+
+\item{allow_partial}{If false (default), reject known incomplete transcript
+sets. If true, compute shares over the available transcripts. Completeness
+is evaluated against the original map from import or the supplied map.}
 }
 \value{
 A data frame with one row per gene and sample: \code{gene_id}, \code{sample_id}, \code{n_isoforms}
 (in the reference), \code{gene_tpm}, \code{dominant}, \code{dominant_share}, \code{n_expressed} (shares of at least
-\code{min_share}), \code{entropy} (natural logarithm) and \code{effective_isoforms}.
+\code{min_share}), \code{entropy} (natural logarithm), \code{effective_isoforms} and
+\code{denominator_complete}. Tied dominant IDs are joined by semicolons.
 }
 \description{
 For every gene with at least two transcripts, and every sample, describes the split of the gene's

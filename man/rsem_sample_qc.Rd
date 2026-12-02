@@ -30,7 +30,8 @@ log2-transformed), \code{"log2"} or \code{"none"}.}
 
 \item{pseudocount}{For \code{"log2"}. Default 1.}
 
-\item{min_value}{Value a gene must reach to count as detected. Default 1
+\item{min_value}{Value a gene must reach to count as detected, in the
+supplied input units. Default 1
 (TPM 1 or count 1).}
 
 \item{n_top}{Number of genes for the PCA. Default 2000.}

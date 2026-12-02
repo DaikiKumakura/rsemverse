@@ -1,3 +1,29 @@
+# rsemverse 0.9.0
+
+* RSEM readers share a strict parser and multi-assay import parses each result
+  file once. Manifests preserve sample names, file mappings and reference and
+  run metadata. QC distinguishes absent auxiliary files from invalid files.
+* Fixed quantile normalization for one gene. CPM accepts original library
+  sizes and fixed median-of-ratios normalization applies independently to
+  each sample.
+* Multi-assay objects can be validated, filtered and sliced in synchrony.
+  Transform parameters, input provenance and reference compatibility are
+  available in structured form.
+* Added annotation and posterior diagnostics and sequencing error profiles.
+  Isoform usage reports tied dominant transcripts and requires an explicit
+  choice to use known partial transcript sets.
+
+## Compatibility
+
+* A malformed result row or a parser warning now stops import. If every
+  file ends at the same complete row, detecting missing rows requires
+  an independent list of expected feature IDs or another external check.
+* Set `allow_partial = TRUE` in `rsem_isoform_usage()` to calculate shares
+  over an explicitly incomplete set of transcripts.
+* Normalization rejects inputs recorded as transformed or previously
+  normalized, as well as an explicit expression unit that conflicts with
+  the recorded unit.
+
 # rsemverse 0.8.0
 
 Made for the pipe: steps chain without repeating what the table holds, and the table says how it was made.

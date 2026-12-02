@@ -9,8 +9,8 @@ rsem_qc_summary(data = "data", metadata = NULL, sample_from = "filename")
 \arguments{
 \item{data}{Directory that contains the RSEM files.}
 
-\item{metadata}{Path to the metadata CSV, or \code{NULL} to find the files in
-\code{data} (see Input).}
+\item{metadata}{Path to the metadata CSV, an \code{\link[=rsem_manifest]{rsem_manifest()}}, or
+\code{NULL} to find the files in \code{data} (see Input).}
 
 \item{sample_from}{With \code{metadata = NULL}: \code{"filename"} (the default) or
 \code{"parent_dir"}.}
@@ -35,6 +35,9 @@ The \code{.cnt}, \code{.model} and \code{.theta} files are looked for under \cod
 \verb{<name>.stat/}); a kind that is not there is left out with a message, so the table also works for
 results that were copied without their \code{.stat} folders. The samples are named after the files, as in
 \code{\link[=rsem_read]{rsem_read()}}, so \code{A.genes.results} and \code{A.stat/A.cnt} are the sample \code{A}.
+An \code{\link[=rsem_manifest]{rsem_manifest()}} can supply explicit sample and file mappings.
+A missing auxiliary file gives missing fields. A malformed file raises
+an error naming that file.
 }
 \examples{
 \dontrun{

@@ -35,11 +35,12 @@
 rsem_detection_curve <- function(x, expr = attr(x, "expr", exact = TRUE), thresholds = NULL, min_samples = c(1, 0.2, 0.5)) {
   expr <- .need_expr(expr)
   expr <- .choice(expr, c("count", "tpm"), "expr")
+  .require_linear_scale(x, expr)
   m <- .expr_matrix(x)
   n <- ncol(m)
   if (is.null(thresholds)) thresholds <- if (expr == "tpm") c(0.1, 0.5, 1, 2, 5, 10) else c(1, 5, 10, 20, 50, 100)
-  if (!is.numeric(thresholds) || !length(thresholds) || anyNA(thresholds) || any(thresholds < 0)) {
-    .stopf("`thresholds` must be numbers that are not negative.")
+  if (!is.numeric(thresholds) || !length(thresholds) || any(!is.finite(thresholds) | thresholds < 0)) {
+    .stopf("`thresholds` must be finite numbers that are not negative.")
   }
   if (!is.numeric(min_samples) || !length(min_samples)) .stopf("`min_samples` must be one or more numbers.")
   needed <- vapply(min_samples, .needed_samples, numeric(1), n = n)

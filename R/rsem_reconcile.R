@@ -21,6 +21,8 @@
 #'   and `"pme_FPKM"`. Only values that add up over the transcripts of a gene can be
 #'   compared; the posterior deviation, the interval bounds and the quartile variation cannot.
 #' @param sample_from `"filename"` or `"parent_dir"`, as in [rsem_read()].
+#' @param metadata Optional [rsem_manifest()] mapping gene and isoform files
+#'   to the same sample IDs.
 #' @param tolerance_extra Added to the rounding bound, to allow for files that
 #'   were written with more digits (default `1e-6`).
 #'
@@ -42,7 +44,7 @@
 #' @export
 rsem_reconcile <- function(data = "data", isoform_data = data,
                            columns = c("expected_count", "TPM", "FPKM"),
-                           sample_from = "filename", tolerance_extra = 1e-6) {
+                           sample_from = "filename", tolerance_extra = 1e-6, metadata = NULL) {
   additive <- c("expected_count", "TPM", "FPKM", "posterior_mean_count", "pme_TPM", "pme_FPKM")
   if (!is.character(columns) || !length(columns) || !all(columns %in% additive)) {
     .stopf("`columns` must be one or more of %s (the values that add up over the transcripts of a gene; deviations, intervals and quartile variations do not).", paste(sprintf("\"%s\"", additive), collapse = ", "))
@@ -52,8 +54,9 @@ rsem_reconcile <- function(data = "data", isoform_data = data,
   if (!is.numeric(tolerance_extra) || length(tolerance_extra) != 1L || !is.finite(tolerance_extra) || tolerance_extra < 0) {
     .stopf("`tolerance_extra` must be a single finite number that is not negative.")
   }
-  g <- suppressMessages(.discover_samples(data, "gene", sample_from))
-  i <- suppressMessages(.discover_samples(isoform_data, "isoform", sample_from))
+  if (!is.null(metadata) && !inherits(metadata, "rsem_manifest")) .stopf("`metadata` must be an RSEM manifest.")
+  g <- if (is.null(metadata)) suppressMessages(.discover_samples(data, "gene", sample_from)) else .manifest_samples(metadata, "gene")
+  i <- if (is.null(metadata)) suppressMessages(.discover_samples(isoform_data, "isoform", sample_from)) else .manifest_samples(metadata, "isoform")
   if (!setequal(g$sample_id, i$sample_id)) {
     .stopf(
       "Gene files and isoform files do not have the same samples. Only genes: %s. Only isoforms: %s.",
@@ -62,6 +65,7 @@ rsem_reconcile <- function(data = "data", isoform_data = data,
   }
 
   rows <- list()
+  details <- stats::setNames(vector("list", nrow(g)), g$sample_id)
   for (sid in g$sample_id) {
     gp <- g$path[g$sample_id == sid]
     ip <- i$path[i$sample_id == sid]
@@ -95,12 +99,16 @@ rsem_reconcile <- function(data = "data", isoform_data = data,
     # The transcripts that the gene file lists for a gene must be the transcripts
     # of that gene in the isoform file, whatever the values.
     tx_mismatch <- 0L
+    mismatch <- character()
     tx_checked <- "transcript_id(s)" %in% names(G)
     if (tx_checked) {
       listed <- strsplit(G[["transcript_id(s)"]][match(common, G$gene_id)], ",", fixed = TRUE)
       in_iso <- split(I$transcript_id, factor(I$gene_id, levels = common))
-      tx_mismatch <- sum(!mapply(function(a, b) setequal(a, b), listed, in_iso[common]))
+      mismatch <- common[!vapply(seq_along(common), function(k) setequal(listed[[k]], in_iso[[common[k]]]), logical(1))]
+      tx_mismatch <- length(mismatch)
     }
+    details[[sid]] <- list(genes_without_isoforms = only_gene, isoform_genes_missing = only_iso,
+                           transcript_mapping_mismatch = mismatch, differences = list())
     for (col in columns) {
       s <- rowsum(I[[col]], I$gene_id, reorder = FALSE)
       gv <- G[[col]][match(common, G$gene_id)]
@@ -108,6 +116,10 @@ rsem_reconcile <- function(data = "data", isoform_data = data,
       d <- abs(gv - iv)
       bound <- 0.005 * (as.vector(n_iso[common]) + 1) + tolerance_extra
       beyond <- d > bound
+      details[[sid]]$differences[[col]] <- data.frame(
+        gene_id = common[beyond], gene_value = gv[beyond], isoform_sum = iv[beyond],
+        absolute_difference = d[beyond], rounding_bound = bound[beyond]
+      )
       rows[[length(rows) + 1L]] <- data.frame(
         sample_id = sid, column = col, n_genes = length(common),
         n_beyond_rounding = sum(beyond),
@@ -122,6 +134,7 @@ rsem_reconcile <- function(data = "data", isoform_data = data,
   }
   out <- do.call(rbind, rows)
   rownames(out) <- NULL
+  attr(out, "details") <- details
   bad <- out$n_beyond_rounding > 0 | out$genes_without_isoforms > 0 | out$isoform_genes_missing > 0 |
     out$transcript_mapping_mismatch > 0
   message(sprintf(

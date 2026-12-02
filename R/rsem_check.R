@@ -30,6 +30,8 @@
 #'   finds the files.
 #' @param level `"gene"` (`*.genes.results`) or `"isoform"`
 #'   (`*.isoforms.results`).
+#' @param required_columns RSEM column names to require. When `NULL`, missing
+#'   standard value columns are reported as warnings.
 #'
 #' @return A data frame with one row per finding: `severity`, `check`,
 #'   `sample_id` (`NA` for a finding about all files), `n` (how many rows or
@@ -39,7 +41,8 @@
 #' ex <- system.file("extdata", "example", package = "rsemverse")
 #' rsem_check(file.path(ex, "data"))
 #' @export
-rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_from = "filename") {
+rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_from = "filename",
+                       required_columns = NULL) {
   level <- .choice(level, c("gene", "isoform"), "level")
   key <- if (level == "gene") "gene_id" else "transcript_id"
   second <- if (level == "gene") "transcript_id(s)" else "gene_id"
@@ -67,7 +70,7 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
   samples <- tryCatch(
     suppressMessages(
       if (is.null(metadata)) .discover_samples(data, level, .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
-      else .read_samples(data, metadata)
+      else .read_samples(data, metadata, level)
     ),
     error = function(e) e
   )
@@ -77,7 +80,12 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
   }
 
   ref <- NULL
+  if (!is.null(required_columns) && (!is.character(required_columns) ||
+      anyNA(required_columns) || any(!nzchar(trimws(required_columns))))) {
+    .stopf("`required_columns` must contain nonempty column names.")
+  }
   value_cols <- c("expected_count", "TPM", "effective_length")
+  posterior_cols <- unlist(.read_columns[.posterior_exprs], use.names = FALSE)
   for (i in seq_len(nrow(samples))) {
     sid <- samples$sample_id[[i]]
     path <- samples$path[[i]]
@@ -90,31 +98,35 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
       add("ERROR", "required_columns", sid, sprintf("%s has no '%s' column.", samples$ref[[i]], key))
       next
     }
-    missing_cols <- setdiff(value_cols, header)
+    missing_cols <- setdiff(if (is.null(required_columns)) value_cols else required_columns, header)
     if (length(missing_cols)) {
-      add("WARNING", "required_columns", sid, sprintf("missing column(s): %s", paste(missing_cols, collapse = ", ")), length(missing_cols))
+      add(if (is.null(required_columns)) "WARNING" else "ERROR", "required_columns", sid,
+          sprintf("missing column(s): %s", paste(missing_cols, collapse = ", ")), length(missing_cols))
     }
     id_cols <- intersect(c(key, second), header)
     x <- tryCatch(
-      suppressWarnings(.fread_rsem(path, colClasses = list(character = id_cols), na.strings = c("NA", "nan", "-nan", "NaN", "-NaN"))),
-      error = function(e) NULL
+      .fread_rsem(path, colClasses = list(character = id_cols), na.strings = c("NA", "nan", "-nan", "NaN", "-NaN")),
+      error = identity
     )
-    if (is.null(x)) {
-      add("ERROR", "unreadable", sid, sprintf("%s cannot be read as a tab-separated RSEM file.", samples$ref[[i]]))
+    if (inherits(x, "error")) {
+      add("ERROR", "unreadable", sid, conditionMessage(x))
       next
     }
     ids <- x[[key]]
     n_dup <- sum(duplicated(ids))
-    if (anyNA(ids) || any(!nzchar(ids))) add("ERROR", "missing_ids", sid, "empty or missing IDs", sum(is.na(ids) | !nzchar(ids)))
+    bad_id <- is.na(ids) | !nzchar(trimws(ids))
+    if (any(bad_id)) add("ERROR", "missing_ids", sid, "empty or missing IDs", sum(bad_id))
     if (n_dup) add("ERROR", "duplicated_ids", sid, sprintf("%d duplicated %s values", n_dup, key), n_dup)
     if (second %in% names(x)) {
       sec <- x[[second]]
-      n_sec <- sum(is.na(sec) | !nzchar(sec))
+      n_sec <- sum(is.na(sec) | !nzchar(trimws(sec)) |
+                     (level == "gene" & grepl("(^|,)\\s*(,|$)", sec)), na.rm = TRUE)
       if (n_sec) add("ERROR", "missing_ids", sid, sprintf("empty or missing '%s' for %d rows", second, n_sec), n_sec)
     }
 
-    for (col in intersect(value_cols, names(x))) {
+    for (col in intersect(c(value_cols, "FPKM", "length", "IsoPct"), names(x))) {
       v <- x[[col]]
+      if (is.logical(v) && all(is.na(v))) v <- as.numeric(v)
       if (!is.numeric(v)) {
         add("ERROR", "non_numeric", sid, sprintf("column '%s' is not numeric", col))
         next
@@ -122,12 +134,15 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
       if (anyNA(v)) add("ERROR", "missing_values", sid, sprintf("column '%s' has missing values", col), sum(is.na(v)))
       if (any(is.infinite(v))) add("ERROR", "nonfinite_values", sid, sprintf("column '%s' has infinite values", col), sum(is.infinite(v)))
       if (any(v < 0, na.rm = TRUE)) add("ERROR", "negative_values", sid, sprintf("column '%s' has negative values", col), sum(v < 0, na.rm = TRUE))
+      if (col == "IsoPct" && any(v > 100, na.rm = TRUE)) {
+        add("ERROR", "out_of_range", sid, "column 'IsoPct' has values above 100", sum(v > 100, na.rm = TRUE))
+      }
       if (col == "effective_length" && any(v == 0, na.rm = TRUE)) {
         add("WARNING", "zero_effective_length", sid,
             "RSEM sets the effective length of a transcript shorter than the mean fragment length to 0; tximport and DESeqDataSetFromTximport() stop on zero lengths",
             sum(v == 0, na.rm = TRUE))
       }
-      if (col == "TPM" && !anyNA(v)) {
+      if (col == "TPM" && all(is.finite(v))) {
         total <- sum(v)
         # RSEM prints TPM with two decimals: the total can be off by up to 0.005 per row
         # from rounding alone (the typical error is about 0.003 * sqrt(rows)), far below 1e3.
@@ -137,25 +152,28 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
           length(v), format(signif(0.005 * length(v), 3), scientific = FALSE)
         ), length(v))
       }
-      if (col == "expected_count" && !anyNA(v) && sum(v) == 0) add("WARNING", "no_counts", sid, "the expected counts are 0 for every row")
+      if (col == "expected_count" && all(is.finite(v)) && sum(v) == 0) add("WARNING", "no_counts", sid, "the expected counts are 0 for every row")
     }
 
     # Posterior columns written by --calc-pme / --calc-ci: finite, not negative; a lower bound
     # must not be above its upper bound. (A coefficient of quartile variation can be nan.)
-    post_cols <- intersect(unlist(.read_columns[.posterior_exprs], use.names = FALSE), names(x))
+    post_cols <- intersect(posterior_cols, names(x))
     for (col in post_cols) {
       v <- x[[col]]
+      if (is.logical(v) && all(is.na(v))) v <- as.numeric(v)
       if (!is.numeric(v)) {
         add("ERROR", "posterior_values", sid, sprintf("column '%s' is not numeric", col))
         next
       }
       nan_ok <- grepl("coefficient_of_quartile_variation$", col)
       if (!nan_ok && anyNA(v)) add("ERROR", "posterior_values", sid, sprintf("column '%s' has missing values", col), sum(is.na(v)))
-      if (any(is.infinite(v)) || any(v < 0, na.rm = TRUE)) {
-        add("ERROR", "posterior_values", sid, sprintf("column '%s' has infinite or negative values", col), sum(is.infinite(v) | v < 0, na.rm = TRUE))
+      upper <- .rsem_value_upper(col)
+      invalid <- is.infinite(v) | v < 0 | v > upper
+      if (any(invalid, na.rm = TRUE)) {
+        add("ERROR", "posterior_values", sid, sprintf("column '%s' has infinite, negative or out-of-range values", col), sum(invalid, na.rm = TRUE))
       }
     }
-    for (pair in list(c("TPM_ci_lower_bound", "TPM_ci_upper_bound"), c("FPKM_ci_lower_bound", "FPKM_ci_upper_bound"))) {
+    for (pair in .rsem_interval_columns) {
       if (all(pair %in% names(x)) && is.numeric(x[[pair[[1L]]]]) && is.numeric(x[[pair[[2L]]]])) {
         bad <- sum(x[[pair[[1L]]]] > x[[pair[[2L]]]], na.rm = TRUE)
         if (bad) add("ERROR", "posterior_interval", sid, sprintf("%s is above %s for %d rows", pair[[1L]], pair[[2L]], bad), bad)
@@ -209,8 +227,8 @@ rsem_check <- function(data = "data", metadata = NULL, level = "gene", sample_fr
           ), length(differ))
         }
       }
-    } else if (!is.null(ref$second) && !second %in% names(x)) {
-      add("WARNING", "reference_check", sid, sprintf("no '%s' column, so the reference cannot be compared with %s", second, ref$ref))
+    } else if (xor(is.null(ref$second), !second %in% names(x))) {
+      add("WARNING", "reference_check", sid, sprintf("'%s' is absent from one file, so the reference cannot be compared with %s", second, ref$ref))
     }
   }
   finish(nrow(samples))

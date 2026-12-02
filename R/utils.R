@@ -62,11 +62,23 @@
   # What the table is (expr) and what was done to it (steps, factors) go along the pipe; the factors are
   # per sample, so they stay valid when rows are removed.
   if (keep_expr && !is.null(attr(from, "expr", exact = TRUE))) attr(res, "expr") <- attr(from, "expr", exact = TRUE)
-  if (!is.null(attr(from, "factors", exact = TRUE))) attr(res, "factors") <- attr(from, "factors", exact = TRUE)
+  factors <- attr(from, "factors", exact = TRUE)
+  if (!is.null(factors)) attr(res, "factors") <- if (is.null(names(factors))) factors else factors[colnames(m)]
   st <- c(attr(from, "steps", exact = TRUE), step)
   if (length(st)) attr(res, "steps") <- st
   tf <- attr(from, "transform", exact = TRUE)
   if (!is.null(tf)) attr(res, "transform") <- tf
+  for (key in c("provenance", "normalization", "transform_params", "reference", "reference_genes", "step_details", "reference_tx2gene")) {
+    attr(res, key) <- attr(from, key, exact = TRUE)
+  }
+  normalization <- attr(res, "normalization", exact = TRUE)
+  if (!is.null(normalization) && !is.null(names(normalization$factors))) {
+    normalization$factors <- normalization$factors[colnames(m)]
+    attr(res, "normalization") <- normalization
+  }
+  if (identical(attr(res, "expr", exact = TRUE), "length")) {
+    attr(res, "zero_length") <- colSums(m == 0)
+  }
   g <- attr(from, "gene_ids", exact = TRUE)
   if (is.data.frame(g)) {
     g <- g[g$gene %in% rownames(res), , drop = FALSE]
@@ -80,6 +92,41 @@
     attr(res, "tx2gene") <- tg
   }
   res
+}
+
+.match_tx2gene <- function(tx2gene, transcripts) {
+  cols <- c("transcript_id", "gene_id")
+  if (!is.data.frame(tx2gene) || !all(cols %in% names(tx2gene))) {
+    .stopf("`tx2gene` needs transcript_id and gene_id columns.")
+  }
+  if (anyDuplicated(tx2gene$transcript_id) || anyNA(tx2gene[cols]) ||
+      any(!nzchar(trimws(tx2gene$transcript_id))) || any(!nzchar(trimws(tx2gene$gene_id)))) {
+    .stopf("`tx2gene` needs unique transcript IDs and nonempty transcript and gene IDs.")
+  }
+  gene <- as.character(tx2gene$gene_id[match(transcripts, tx2gene$transcript_id)])
+  if (anyNA(gene)) .stopf("%d transcript(s) of `x` are not in `tx2gene`.", sum(is.na(gene)))
+  gene
+}
+
+.subset_assays <- function(x, selected) {
+  rsem_validate(x)
+  rows <- rownames(selected)
+  record <- utils::tail(rsem_steps(selected, "records"), 1L)
+  .slice_assays(x, rows, seq_len(ncol(selected)), record$description, record$parameters[[1L]])
+}
+
+.slice_assays <- function(x, rows, cols, step, parameters = NULL) {
+  for (i in seq_along(x)) {
+    m <- .expr_matrix(x[[i]], nonnegative = FALSE, allow_na = TRUE)
+    tab <- .as_table(m[rows, cols, drop = FALSE], from = x[[i]], step = step)
+    x[[i]] <- .record_step_params(tab, parameters)
+  }
+  for (key in c("gene_ids", "tx2gene", "zero_length")) {
+    source <- if (key == "zero_length") x[["length"]] else x[[1L]]
+    attr(x, key) <- attr(source, key, exact = TRUE)
+  }
+  attr(x, "steps") <- c(rsem_steps(x), step)
+  .record_step_params(x, parameters)
 }
 
 .fmt <- function(n) {
@@ -111,4 +158,18 @@
 .need_expr <- function(expr) {
   if (is.null(expr)) .stopf("`expr` must be \"count\" or \"tpm\": the table does not record what it holds (it was changed by a transformation or did not come from rsem_read()); say which.")
   expr
+}
+
+.require_linear_scale <- function(x, expr) {
+  actual <- attr(x, "expr", exact = TRUE)
+  if (length(attr(x, "transform", exact = TRUE)) ||
+      !is.null(attr(x, "normalization", exact = TRUE)) ||
+      !is.null(attr(x, "factors", exact = TRUE)) ||
+      any(startsWith(as.character(attr(x, "steps", exact = TRUE)), "normalize:"))) {
+    .stopf("Expected untransformed %s values. The input has already been transformed or normalized.", expr)
+  }
+  if (!is.null(actual) && !identical(actual, expr)) {
+    .stopf("The input records expr = '%s', but expr = '%s' was requested.", actual, expr)
+  }
+  invisible(NULL)
 }

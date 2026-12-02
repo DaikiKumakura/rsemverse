@@ -128,8 +128,8 @@
 #' else the `gene_id`), which [rsem_select_isoforms()] uses.
 #'
 #' @param data Directory that contains the RSEM files.
-#' @param metadata Path to the metadata CSV, or `NULL` to find the files in
-#'   `data` (see Input).
+#' @param metadata Path to the metadata CSV, an [rsem_manifest()], or
+#'   `NULL` to find the files in `data` (see Input).
 #' @param species `"human"` or `"mouse"`. Required with `id = "symbol"`; the
 #'   function stops if the gene IDs are of the other species. Not used with
 #'   `id = "original"`, which works for any organism.
@@ -185,40 +185,82 @@
 rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
                       level = "gene", id = "symbol", sample_from = "filename",
                       validate_reference = TRUE, allow_reorder = FALSE, annotation = NULL) {
+  if (!missing(expr) && length(expr) != 1L) .stopf("`expr` must be a single assay.")
+  .read_assays(data, metadata, if (missing(species)) NULL else species,
+              if (missing(expr)) NULL else expr, level, id, sample_from,
+              validate_reference, allow_reorder, annotation)[[1L]]
+}
+
+.read_assays <- function(data, metadata, species, expr, level, id, sample_from,
+                         validate_reference, allow_reorder, annotation) {
   id <- .choice(id, c("symbol", "original", "annotation"), "id")
-  if (id == "symbol" && missing(species)) .stopf("`species` must be \"human\" or \"mouse\".")
-  if (missing(expr)) .stopf("`expr` must be one of: %s.", paste(sprintf("\"%s\"", .read_exprs), collapse = ", "))
+  if (id == "symbol" && is.null(species)) .stopf("`species` must be \"human\" or \"mouse\".")
+  if (!length(expr)) .stopf("`expr` must be one of: %s.", paste(sprintf("\"%s\"", .read_exprs), collapse = ", "))
   # with the IDs of the files or an annotation file, no annotation package is
   # used and any organism works
   species <- if (id != "symbol") NULL else .choice(species, c("human", "mouse"), "species")
   level <- .choice(level, c("gene", "isoform"), "level")
-  expr <- .choice(expr, c(setdiff(.read_exprs, .isoform_only), if (level == "isoform") .isoform_only), "expr")
-  column <- .read_columns[[expr]]
+  allowed <- c(setdiff(.read_exprs, .isoform_only), if (level == "isoform") .isoform_only)
+  expr <- vapply(expr, .choice, character(1), choices = allowed, name = "expr", USE.NAMES = FALSE)
   if (!is.logical(validate_reference) || length(validate_reference) != 1L || is.na(validate_reference)) .stopf("`validate_reference` must be TRUE or FALSE.")
   if (!is.logical(allow_reorder) || length(allow_reorder) != 1L || is.na(allow_reorder)) .stopf("`allow_reorder` must be TRUE or FALSE.")
   if (id == "annotation" && is.null(annotation)) .stopf("id = \"annotation\" needs `annotation`: a GTF file or a data frame with gene_id and gene_name.")
   if (id != "annotation" && !is.null(annotation)) .stopf("`annotation` is used with id = \"annotation\" only.")
-  if (expr %in% .not_additive && id != "original" && level == "gene") {
-    .stopf("expr = \"%s\" cannot be summed over rows that share a name; use id = \"original\" (or level = \"isoform\").", expr)
+  if (any(expr %in% .not_additive) && id != "original" && level == "gene") {
+    .stopf("expr = \"%s\" cannot be summed over rows that share a name; use id = \"original\" (or level = \"isoform\").",
+           expr[which(expr %in% .not_additive)[1L]])
   }
 
   samples <- if (is.null(metadata)) {
     .discover_samples(data, level, .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
   } else {
-    .read_samples(data, metadata)
+    .read_samples(data, metadata, level)
   }
-  if (expr %in% .posterior_exprs && !column %in% .rsem_header(samples$path[[1L]])) {
-    .stopf(
-      "%s has no column '%s'; run rsem-calculate-expression with %s.", samples$ref[[1L]], column,
-      if (expr %in% .needs_calc_ci) "--calc-ci" else "--calc-pme or --calc-ci"
-    )
+  header <- .rsem_header(samples$path[[1L]])
+  for (a in intersect(expr, .posterior_exprs)) {
+    column <- .read_columns[[a]]
+    if (!column %in% header) {
+      .stopf("%s has no column '%s'; run rsem-calculate-expression with %s.", samples$ref[[1L]], column,
+             if (a %in% .needs_calc_ci) "--calc-ci" else "--calc-pme or --calc-ci")
+    }
   }
   ann <- if (id == "annotation") .read_annotation(annotation, need_type = FALSE) else NULL
-  if (level == "isoform") return(.mark_read(.read_isoforms(samples, column, species, id, expr, ann, allow_reorder), expr, level))
+  iso <- level == "isoform"
+  key <- if (iso) "transcript_id" else "gene_id"
+  second <- if (iso) "gene_id" else "transcript_id(s)"
+  columns <- unlist(.read_columns[expr], use.names = FALSE)
+  for (pair in .rsem_interval_columns) {
+    if (any(pair %in% columns) && all(pair %in% header)) columns <- union(columns, pair)
+  }
+  if (!iso && id != "original" && "length" %in% expr) columns <- union(columns, "TPM")
+  mats <- .read_matrices(samples, columns, key = key, allow_reorder = allow_reorder,
+                         also = second, also_set = !iso,
+                         validate_reference = validate_reference && (iso || second %in% header),
+                         sequence_length = iso && validate_reference && "length" %in% header)
+  samples$path <- normalizePath(samples$path, winslash = "/", mustWork = TRUE)
+  samples$size_bytes <- file.info(samples$path)$size
+  provenance <- list(files = samples, level = level, id = id, species = species,
+                     annotation = annotation, reference = attr(metadata, "reference", exact = TRUE),
+                     annotation_md5 = if (is.character(annotation)) unname(tools::md5sum(annotation)),
+                     run = attr(metadata, "run", exact = TRUE))
+  stats::setNames(lapply(expr, function(a) {
+    mat <- mats[[.read_columns[[a]]]]
+    res <- if (iso) {
+      .read_isoforms(mat, attr(mats, "secondary_ids"), species, id, a, ann)
+    } else {
+      .read_genes(mat, mats[["TPM"]], species, id, a, ann)
+    }
+    if (id == "symbol") {
+      orgdb <- .orgdb_package(species)
+      provenance$annotation_package <- orgdb
+      provenance$annotation_version <- as.character(utils::packageVersion(orgdb))
+    }
+    attr(res, "provenance") <- provenance
+    .mark_read(res, a, level)
+  }), expr)
+}
 
-  tx_col <- "transcript_id(s)"
-  check_tx <- validate_reference && tx_col %in% .rsem_header(samples$path[[1L]])
-  mat <- .read_matrix(samples, column, allow_reorder = allow_reorder, also = if (check_tx) tx_col, also_set = TRUE)
+.read_genes <- function(mat, tpm, species, id, expr, ann) {
   stable <- .strip_ensembl_version(rownames(mat))
   if (id == "symbol") .check_species(stable, species)
   zero_note <- ""
@@ -239,7 +281,7 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
     res <- as.data.frame(mat, check.names = FALSE)
     attr(res, "gene_ids") <- data.frame(gene = rownames(mat), gene_id = rownames(mat), stringsAsFactors = FALSE)
     if (!is.null(zl)) attr(res, "zero_length") <- zl
-    return(.mark_read(res, expr, level))
+    return(res)
   }
 
   if (id == "annotation") {
@@ -251,7 +293,7 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
     source <- sprintf("%s %s", orgdb, as.character(utils::packageVersion(orgdb)))
   }
   out <- if (expr == "length") {
-    .weighted_length_by_symbol(mat, .read_matrix(samples, "TPM", allow_reorder = allow_reorder), symbol)
+    .weighted_length_by_symbol(mat, tpm, symbol)
   } else {
     .sum_by_symbol(mat, symbol)
   }
@@ -272,15 +314,15 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
     gene = ifelse(is.na(symbol), rownames(mat), symbol),
     gene_id = rownames(mat), stringsAsFactors = FALSE
   )
-  if (!is.null(zl)) attr(res, "zero_length") <- zl
-  .mark_read(res, expr, level)
+  if (!is.null(zl)) attr(res, "zero_length") <- colSums(out == 0)
+  res
 }
 
 # What the table holds and where it came from, for the functions that follow it in a pipe.
 .mark_read <- function(res, expr, level) {
   attr(res, "expr") <- expr
   attr(res, "steps") <- sprintf("read: %s of %s", expr, if (level == "isoform") "transcripts" else "genes")
-  res
+  .record_step_params(res, list(expr = expr, level = level))
 }
 
 # What rsem_read() can return, and the RSEM column each value comes from. The
@@ -309,6 +351,9 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
 # Written only with --calc-ci (the others with --calc-pme or --calc-ci).
 .needs_calc_ci <- c("tpm_ci_lower", "tpm_ci_upper", "fpkm_ci_lower", "fpkm_ci_upper", "tpm_cqv", "fpkm_cqv")
 .isoform_only <- c("isopct", "isopct_pme")
+.rsem_interval_columns <- lapply(c("TPM", "FPKM"), function(unit) {
+  paste0(unit, c("_ci_lower_bound", "_ci_upper_bound"))
+})
 
 # Name of each row from an annotation (gene_id -> gene_name). A file ID matches
 # the annotation exactly or after its Ensembl version is dropped. An ID with
@@ -374,18 +419,49 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
   } else {
     con <- file(path, "r"); on.exit(close(con)); readLines(con, n = 1L, warn = FALSE)
   }
+  if (!length(line)) .stopf("%s is empty.", path)
   strsplit(line, "\t", fixed = TRUE)[[1L]]
 }
 .fread_rsem <- function(path, ...) {
-  if (grepl("\\.gz$", path)) {
-    con <- gzfile(path, "r"); on.exit(close(con))
-    data.table::fread(text = readLines(con, warn = FALSE), sep = "\t", data.table = FALSE, showProgress = FALSE, ...)
-  } else {
-    data.table::fread(path, sep = "\t", data.table = FALSE, showProgress = FALSE, ...)
-  }
+  parse_warnings <- character()
+  withCallingHandlers({
+    compressed <- grepl("\\.gz$", path)
+    con <- if (compressed) gzfile(path, "rt") else file(path, "rt")
+    on.exit(close(con))
+    header_line <- readLines(con, n = 1L)
+    if (!length(header_line)) .stopf("%s has no RSEM data rows.", path)
+    header <- strsplit(paste0(header_line, "\t."), "\t", fixed = TRUE)[[1L]]
+    header <- utils::head(header, -1L)
+    header <- trimws(header)
+    if (anyDuplicated(header) || any(!nzchar(header))) .stopf("%s has empty or duplicated column names.", path)
+    if (compressed) {
+      lines <- readLines(con)
+      widths <- nchar(lines, type = "bytes") - nchar(gsub("\t", "", lines, fixed = TRUE), type = "bytes")
+      fields <- widths + 1L
+    } else {
+      fields <- utils::count.fields(con, sep = "\t", quote = "", blank.lines.skip = FALSE, comment.char = "")
+    }
+    bad <- which(is.na(fields) | fields != length(header))
+    if (length(bad)) .stopf("%s: invalid column count or blank line at line %d.", path, bad[[1L]] + 1L)
+    n_rows <- length(fields)
+    if (!n_rows) .stopf("%s has no RSEM data rows.", path)
+    args <- if (compressed) list(text = c(header_line, lines)) else list(file = path)
+    out <- do.call(data.table::fread, c(args, list(
+      sep = "\t", header = TRUE, quote = "", fill = FALSE,
+      data.table = FALSE, showProgress = FALSE, integer64 = "double", ...
+    )))
+    if (length(parse_warnings)) .stopf("%s: RSEM parse warning: %s", path, toString(parse_warnings))
+    if (nrow(out) != n_rows) .stopf("%s: incomplete RSEM parse.", path)
+    out
+  }, warning = function(w) {
+    msg <- conditionMessage(w)
+    if (!startsWith(msg, "incomplete final line found")) parse_warnings <<- c(parse_warnings, msg)
+    invokeRestart("muffleWarning")
+  })
 }
 
-.read_samples <- function(data, metadata) {
+.read_samples <- function(data, metadata, level = "gene") {
+  if (inherits(metadata, "rsem_manifest")) return(.manifest_samples(metadata, level))
   if (!is.character(data) || length(data) != 1L || is.na(data) || !dir.exists(data)) {
     .stopf("`data` must be an existing directory: %s", toString(data))
   }
@@ -394,16 +470,17 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
     .stopf("`metadata` must be an existing CSV file: %s", toString(metadata))
   }
 
-  tab <- data.table::fread(
-    metadata,
-    sep = ",",
-    header = TRUE,
-    colClasses = "character",
-    encoding = "UTF-8",
-    data.table = FALSE,
-    check.names = FALSE,
-    showProgress = FALSE
+  parse_warnings <- character()
+  tab <- withCallingHandlers(
+    data.table::fread(file = metadata, sep = ",", header = TRUE, colClasses = "character",
+                      encoding = "UTF-8", data.table = FALSE, check.names = FALSE, showProgress = FALSE),
+    warning = function(w) {
+      parse_warnings <<- c(parse_warnings, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
   )
+  if (length(parse_warnings)) .stopf("%s: metadata parse warning: %s", metadata, toString(parse_warnings))
+  if (anyDuplicated(names(tab))) .stopf("The metadata contains duplicate column names.")
   missing_cols <- setdiff(c("sample_id", "ref"), names(tab))
   if (length(missing_cols)) {
     .stopf(
@@ -448,14 +525,20 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
 }
 
 # Find RSEM files under `data` and name the samples by file or folder name.
-.discover_samples <- function(data, level, sample_from) {
+.rsem_suffixes <- c(gene = ".genes.results", isoform = ".isoforms.results",
+                    cnt = ".cnt", model = ".model", theta = ".theta")
+
+.discover_samples <- function(data, level, sample_from, optional = FALSE) {
   if (!is.character(data) || length(data) != 1L || is.na(data) || !dir.exists(data)) {
     .stopf("`data` must be an existing directory: %s", toString(data))
   }
-  suffix <- c(gene = ".genes.results", isoform = ".isoforms.results", cnt = ".cnt", model = ".model", theta = ".theta")[[level]]
+  suffix <- .rsem_suffixes[[level]]
   pattern <- paste0(gsub(".", "\\.", suffix, fixed = TRUE), if (level %in% c("cnt", "model", "theta")) "$" else "(\\.gz)?$")
   path <- sort(list.files(data, pattern = pattern, recursive = TRUE), method = "radix")
-  if (!length(path)) .stopf("No '*%s' files found under '%s'.", suffix, data)
+  if (!length(path)) {
+    if (optional) return(NULL)
+    .stopf("No '*%s' files found under '%s'.", suffix, data)
+  }
   if (sample_from == "filename") {
     sample_id <- sub(pattern, "", basename(path))
   } else {
@@ -487,13 +570,13 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
 
 # `also`: a second ID column that must be the same in every file (the gene of
 # each transcript), checked against the first file.
-.read_matrix <- function(samples, column, key = "gene_id", also = NULL, allow_reorder = FALSE, also_set = FALSE) {
-  required <- c(key, column, also)
+.read_matrices <- function(samples, columns, key, also, allow_reorder, also_set, validate_reference, sequence_length) {
+  required <- c(key, columns, if (!also_set || validate_reference) also,
+                if (sequence_length) "length")
   row_id <- NULL
   also_id <- NULL
-  mat <- NULL
-  classes <- list(c(key, also), column)
-  names(classes) <- c("character", "numeric")
+  ref_length <- NULL
+  blocks <- stats::setNames(lapply(columns, function(.) vector("list", nrow(samples))), columns)
   for (i in seq_len(nrow(samples))) {
     label <- sprintf("%s (sample %s)", samples$ref[[i]], samples$sample_id[[i]])
     header <- .rsem_header(samples$path[[i]])
@@ -504,24 +587,34 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
 
     # (Q3 - Q1) / (Q3 + Q1) is not defined when both quartiles are 0; such a value
     # (written as nan) is kept as NA for the coefficient of quartile variation only.
-    nan_ok <- grepl("coefficient_of_quartile_variation$", column)
-    x <- suppressWarnings(.fread_rsem(
-      samples$path[[i]], select = required, colClasses = classes,
-      na.strings = if (nan_ok) c("NA", "nan", "-nan", "NaN", "-NaN") else "NA"
-    ))
-    if (!is.numeric(x[[column]])) .stopf("%s has non-numeric values in '%s'.", label, column)
-    if ((!nan_ok && anyNA(x[[column]])) || anyNA(x[[key]])) .stopf("%s contains missing values.", label)
-    if (any(is.infinite(x[[column]])) || any(x[[column]] < 0, na.rm = TRUE)) {
-      .stopf("%s has infinite or negative values in '%s' (RSEM writes none); the file may be damaged. rsem_check() lists the rows.", label, column)
+    ids_here <- c(key, intersect(also, header))
+    x <- .fread_rsem(
+      samples$path[[i]], select = union(required, ids_here), colClasses = list(character = ids_here),
+      na.strings = "NA"
+    )
+    for (column in columns) {
+      nan_ok <- grepl("coefficient_of_quartile_variation$", column)
+      if (is.logical(x[[column]]) && all(is.na(x[[column]]))) x[[column]] <- as.numeric(x[[column]])
+      if (!is.numeric(x[[column]])) .stopf("%s has non-numeric values in '%s'.", label, column)
+      if (!nan_ok && anyNA(x[[column]])) .stopf("%s contains missing values.", label)
+      x[[column]] <- .checked_rsem_values(x[[column]], column, label)
+    }
+    for (pair in .rsem_interval_columns) {
+      if (all(pair %in% columns) && any(x[[pair[1L]]] > x[[pair[2L]]])) {
+        .stopf("%s has '%s' above '%s'.", label, pair[1L], pair[2L])
+      }
+    }
+    for (id_col in ids_here) {
+      ids <- x[[id_col]]
+      if (anyNA(ids) || any(grepl("^[[:space:]]*$", ids)) ||
+          (also_set && id_col %in% also && any(grepl("(^|,)\\s*(,|$)", ids)))) {
+        .stopf("%s contains missing or empty IDs in '%s'.", label, id_col)
+      }
     }
     if (anyDuplicated(x[[key]])) .stopf("%s contains duplicated %s values.", label, key)
 
     if (is.null(row_id)) {
       row_id <- x[[key]]
-      mat <- matrix(
-        NA_real_, length(row_id), nrow(samples),
-        dimnames = list(row_id, samples$sample_id)
-      )
     } else if (!identical(x[[key]], row_id)) {
       if (allow_reorder && setequal(x[[key]], row_id)) {
         x <- x[match(row_id, x[[key]]), , drop = FALSE]
@@ -533,10 +626,22 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
         )
       }
     }
-    if (!is.null(also)) {
+    if (sequence_length) {
+      len <- x[["length"]]
+      if (!is.numeric(len) || any(!is.finite(len) | len <= 0 | len != floor(len))) {
+        .stopf("%s has invalid transcript sequence lengths.", label)
+      }
+      if (is.null(ref_length)) ref_length <- len
+      differing <- which(len != ref_length)
+      if (length(differing)) {
+        .stopf("%s has a different transcript sequence length for '%s' than %s.",
+               label, row_id[differing[1L]], samples$ref[[1L]])
+      }
+    }
+    if (also %in% names(x)) {
       if (is.null(also_id)) {
         also_id <- x[[also]]
-      } else if (!identical(x[[also]], also_id)) {
+      } else if (validate_reference && !identical(x[[also]], also_id)) {
         same <- if (also_set) {
           canon <- function(v) vapply(strsplit(v, ",", fixed = TRUE), function(z) paste(sort(z), collapse = ","), character(1))
           diff <- which(x[[also]] != also_id)
@@ -553,9 +658,27 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
         }
       }
     }
-    mat[, i] <- x[[column]]
+    for (column in columns) blocks[[column]][[i]] <- x[[column]]
   }
-  mat
+  mats <- lapply(blocks, function(parts) {
+    matrix(as.double(unlist(parts, use.names = FALSE)), length(row_id), nrow(samples),
+           dimnames = list(row_id, samples$sample_id))
+  })
+  attr(mats, "secondary_ids") <- also_id
+  mats
+}
+
+.rsem_value_upper <- function(column) {
+  if (grepl("coefficient_of_quartile_variation$", column)) 1 else
+    if (column %in% c("IsoPct", "IsoPct_from_pme_TPM")) 100 else Inf
+}
+
+.checked_rsem_values <- function(v, column, label) {
+  upper <- .rsem_value_upper(column)
+  if (any(is.infinite(v)) || any(v < 0 | v > upper, na.rm = TRUE)) {
+    .stopf("%s has infinite, negative or out-of-range values in '%s'.", label, column)
+  }
+  v
 }
 
 .check_species <- function(stable, species) {
@@ -636,10 +759,8 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
   out
 }
 
-.read_isoforms <- function(samples, column, species, id, expr, ann = NULL, allow_reorder = FALSE) {
-  mat <- .read_matrix(samples, column, key = "transcript_id", also = "gene_id", allow_reorder = allow_reorder)
-  g <- .fread_rsem(samples$path[[1]], select = c("transcript_id", "gene_id"), colClasses = "character")
-  if (!identical(g$transcript_id, rownames(mat))) .stopf("Internal error: transcript order changed.")
+.read_isoforms <- function(mat, gene_id, species, id, expr, ann) {
+  g <- list(transcript_id = rownames(mat), gene_id = gene_id)
   stable <- .strip_ensembl_version(g$gene_id)
   if (id == "symbol") .check_species(stable, species)
   gene <- g$gene_id
@@ -660,5 +781,7 @@ rsem_read <- function(data = "data", metadata = "metadata.csv", species, expr,
     transcript_id = g$transcript_id, gene_id = g$gene_id, gene = gene,
     stringsAsFactors = FALSE
   )
+  attr(res, "reference_tx2gene") <- attr(res, "tx2gene", exact = TRUE)
+  if (expr == "length") attr(res, "zero_length") <- colSums(mat == 0)
   res
 }

@@ -4,16 +4,24 @@
 \alias{rsem_model_qc}
 \title{The fragment length distribution and read start positions learned by RSEM}
 \usage{
-rsem_model_qc(data = "data", metadata = NULL, sample_from = "filename")
+rsem_model_qc(
+  data = "data",
+  metadata = NULL,
+  sample_from = "filename",
+  include_error = FALSE
+)
 }
 \arguments{
 \item{data}{Directory that contains the RSEM files.}
 
-\item{metadata}{Path to the metadata CSV, or \code{NULL} to find the files in
-\code{data} (see Input).}
+\item{metadata}{Path to the metadata CSV, an \code{\link[=rsem_manifest]{rsem_manifest()}}, or
+\code{NULL} to find the files in \code{data} (see Input).}
 
 \item{sample_from}{With \code{metadata = NULL}: \code{"filename"} (the default) or
 \code{"parent_dir"}.}
+
+\item{include_error}{Read the sequencing error section and include
+\code{sequencing_error} in the result. Default false.}
 }
 \value{
 A list of data frames:
@@ -24,7 +32,10 @@ A list of data frames:
 lengths, \code{rspd_estimated} and \code{rspd_bins};
 \item \code{length_distribution}: \code{sample_id}, \code{length}, \code{probability};
 \item \code{rspd}: \code{sample_id}, \code{bin} and \code{probability}, only for the samples in
-which it was estimated.
+which it was estimated;
+\item \code{read_length_distribution}: optional single-end read length and
+paired-end mate length distributions, with the same columns as
+\code{length_distribution}.
 }
 }
 \description{
@@ -42,9 +53,9 @@ Following RSEM's \code{model_file_description.txt}: the model type (0 single-end
 without quality scores, 1 single-end with, 2 paired-end without, 3
 paired-end with), the probability of a read from the forward strand, the
 fragment length distribution (\verb{(lower, upper]}, one probability per length),
-the optional read length distribution of single-end models, and the read
-start position distribution (bins of a transcript). The sections after
-these (quality scores, sequencing error) are not read. In the files RSEM
+the optional read length distribution of single-end models or the mate
+length distribution of paired-end models, and the read
+start position distribution (bins of a transcript). In the files RSEM
 1.3.3 wrote for the test data of this package, the number of bins and their
 probabilities follow the flag only when the RSPD was estimated
 (\code{--estimate-rspd}); without it the flag is followed by the next section.

@@ -38,6 +38,9 @@
 #' @inheritParams rsem_filter
 #' @param method For counts: `"cpm"`, `"tmm"`, `"tmmwsp"`, `"upper_quartile"`, `"deseq2"`
 #'   or `"quantile"`. For TPM: `"quantile"`. Required.
+#' @param library_size For CPM, positive finite library sizes. Named values
+#'   are matched by sample ID. Unnamed values follow the sample column order.
+#'   By default the totals of the supplied rows are used.
 #'
 #' @return A data frame of normalized values in the same layout as `x`.
 #'   The per-sample factors are in the attribute `"factors"`: library size
@@ -70,7 +73,7 @@
 #'   rsem_transform(tmm, "log2")    # log2(TMM-CPM + 1)
 #' }
 #' @export
-rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method) {
+rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method, library_size = NULL) {
   expr <- .need_expr(expr)
   expr <- .choice(expr, c("count", "tpm"), "expr")
   if (missing(method)) .stopf("`method` is required; see ?rsem_normalize.")
@@ -81,7 +84,13 @@ rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method) {
   }
   method <- .choice(method, allowed, "method")
   m <- .expr_matrix(x)
+  .require_linear_scale(x, expr)
   lib <- colSums(m)
+  if (!is.null(library_size)) {
+    if (method != "cpm") .stopf("`library_size` is supported only for CPM.")
+    lib <- .sample_sizes(library_size, colnames(m))
+  }
+  if (method != "quantile" && any(!is.finite(lib))) .stopf("Library sizes must be finite.")
   if (method != "quantile" && any(lib <= 0)) {
     .stopf("Every sample needs a nonzero total count; zero: %s", paste(colnames(m)[lib <= 0], collapse = ", "))
   }
@@ -107,6 +116,7 @@ rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method) {
     quantile = .quantile_normalize(m)
   )
   dimnames(out) <- dimnames(m)
+  if (any(!is.finite(out))) .stopf("Normalization produced values outside the finite numeric range.")
   if (!is.null(factors)) factors <- stats::setNames(as.numeric(factors), colnames(m))
 
   message(sprintf(
@@ -120,7 +130,22 @@ rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method) {
   res <- .as_table(out, from = x, step = paste("normalize:", method), keep_expr = FALSE)
   attr(res, "factors") <- NULL
   if (!is.null(factors)) attr(res, "factors") <- factors
-  res
+  attr(res, "normalization") <- list(method = method, input_expr = expr, factors = factors)
+  .record_step_params(res, list(method = method, input_expr = expr,
+                                library_size = if (!is.null(library_size)) factors))
+}
+
+.sample_sizes <- function(sizes, samples) {
+  if (!is.numeric(sizes) || !is.null(dim(sizes)) || length(sizes) != length(samples) ||
+      any(!is.finite(sizes) | sizes <= 0)) {
+    .stopf("`library_size` needs one finite positive value per sample.")
+  }
+  ids <- names(sizes)
+  if (is.null(ids)) return(sizes)
+  if (anyDuplicated(ids) || !setequal(ids, samples)) {
+    .stopf("Names of `library_size` must match the sample IDs.")
+  }
+  sizes[samples]
 }
 
 # TMM normalization factors (Robinson and Oshlack 2010), with the defaults of
@@ -244,8 +269,8 @@ rsem_normalize <- function(x, expr = attr(x, "expr", exact = TRUE), method) {
 .quantile_normalize <- function(m) {
   if (ncol(m) == 1L) return(m)
   g <- nrow(m)
+  if (g == 1L) return(matrix(mean(m), 1L, ncol(m)))
   target <- rowMeans(apply(m, 2L, sort))
-  if (g == 1L) return(matrix(target, 1L, ncol(m)))
   pos <- (seq_len(g) - 1) / (g - 1)
   apply(m, 2L, function(v) {
     stats::approx(pos, target, (rank(v) - 1) / (g - 1), ties = list("ordered", mean))$y

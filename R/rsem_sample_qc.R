@@ -40,7 +40,8 @@
 #' @param transform `NULL` (the default: `"log2"`, or `"none"` when the table is already
 #'   log2-transformed), `"log2"` or `"none"`.
 #' @param pseudocount For `"log2"`. Default 1.
-#' @param min_value Value a gene must reach to count as detected. Default 1
+#' @param min_value Value a gene must reach to count as detected, in the
+#'   supplied input units. Default 1
 #'   (TPM 1 or count 1).
 #' @param n_top Number of genes for the PCA. Default 2000.
 #' @param n_pcs Number of components to return. Default 10 (fewer when there
@@ -83,7 +84,8 @@
 rsem_sample_qc <- function(x, metadata = NULL, transform = NULL, pseudocount = 1, min_value = 1,
                            n_top = 2000, n_pcs = 10, pca_scale = FALSE,
                            correlation = "spearman", correlation_genes = "detected") {
-  if (is.null(transform)) transform <- if ("log2" %in% attr(x, "transform", exact = TRUE)) "none" else "log2"
+  history <- attr(x, "transform", exact = TRUE)
+  if (is.null(transform)) transform <- if (length(history)) "none" else "log2"
   transform <- .choice(transform, c("log2", "none"), "transform")
   correlation <- .choice(correlation, c("spearman", "pearson", "kendall"), "correlation")
   correlation_genes <- .choice(correlation_genes, c("detected", "all", "variable"), "correlation_genes")
@@ -94,6 +96,7 @@ rsem_sample_qc <- function(x, metadata = NULL, transform = NULL, pseudocount = 1
   if (transform == "log2" && "log2" %in% attr(x, "transform", exact = TRUE)) {
     .stopf("`x` is already log2-transformed (rsem_transform()); use transform = \"none\" so that it is not transformed twice.")
   }
+  if (transform == "log2" && length(history)) .stopf("QC log2 requires linear expression values.")
   m <- .expr_matrix(x, nonnegative = transform == "log2")
   n <- ncol(m)
   if (n < 3L) .stopf("rsem_sample_qc() needs at least three samples; `x` has %d.", n)
@@ -151,7 +154,7 @@ rsem_sample_qc <- function(x, metadata = NULL, transform = NULL, pseudocount = 1
   # the median of that gene over the samples, on the log scale; the boxes of clean data sit at 0 and
   # are equally wide. Only on log2 values, and only for genes detected in at least one sample.
   rle_median <- rle_iqr <- rep(NA_real_, n)
-  if (transform == "log2" || "log2" %in% attr(x, "transform", exact = TRUE)) {
+  if (transform == "log2" || identical(history, "log2")) {
     det_idx <- which(rowSums(m >= min_value) >= 1L)
     if (length(det_idx) >= 3L) {
       vd <- v[det_idx, , drop = FALSE]
@@ -169,19 +172,26 @@ rsem_sample_qc <- function(x, metadata = NULL, transform = NULL, pseudocount = 1
     rle_median = unname(rle_median), rle_iqr = unname(rle_iqr),
     stringsAsFactors = FALSE
   )
+  normalization <- attr(x, "normalization", exact = TRUE)
+  unit <- if (length(history)) utils::tail(history, 1L) else
+    if (!is.null(normalization)) normalization$method else attr(x, "expr", exact = TRUE)
   rownames(summary) <- NULL
   if (!is.null(meta)) {
     extra <- meta[, setdiff(names(meta), "sample_id"), drop = FALSE]
     if (ncol(extra)) {
+      if (length(intersect(names(extra), union(names(summary), names(scores))))) {
+        .stopf("Sample metadata column names collide with QC output columns.")
+      }
       scores <- cbind(scores, extra)
       summary <- cbind(summary, extra)
     }
   }
+  attr(summary, "detection") <- list(threshold = min_value, input_unit = unit)
   parameters <- list(
     transform = transform, pseudocount = if (transform == "log2") pseudocount else NA_real_, min_value = min_value,
     n_top = n_top, pca_genes = length(pca_idx), pca_scale = pca_scale, correlation = correlation,
     correlation_genes = correlation_genes, correlation_gene_count = length(cor_idx),
-    n_genes = nrow(m), n_samples = n
+    n_genes = nrow(m), n_samples = n, detection_input_unit = unit
   )
   message(sprintf(
     "rsem_sample_qc: %s genes x %d samples; PCA on %s genes (PC1 %s%%, PC2 %s%% of their variance); %s correlation on %s genes (%s), median between samples %s",

@@ -141,9 +141,11 @@ test_that("rsem_check reports every problem at once", {
   expect_true(has("ERROR", "reference_mismatch", "S3"))
   expect_true(has("ERROR", "id_set", "S4"))
   expect_true(has("ERROR", "negative_values", "S5"))
+  expect_true(any(chk$sample_id == "S5" & chk$check == "negative_values" &
+                  grepl("FPKM", chk$detail), na.rm = TRUE))
   expect_true(has("WARNING", "required_columns", "S6"))
   expect_equal(chk$severity, chk$severity[order(match(chk$severity, c("ERROR", "WARNING", "INFO")))])
-  expect_message(rsem_check(d), "6 files; 5 errors, 3 warnings, 1 notes")
+  expect_message(rsem_check(d), "6 files; 6 errors, 3 warnings, 1 notes")
   # a clean directory and the bundled example
   ex <- suppressMessages(rsem_check(file.path(example_dir(), "data")))
   expect_false(any(ex$severity == "ERROR"))

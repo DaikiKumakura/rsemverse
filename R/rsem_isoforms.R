@@ -63,8 +63,8 @@ rsem_select_isoforms <- function(x, tx2gene = attr(x, "tx2gene", exact = TRUE), 
     if (highest_only) .stopf("`min_fraction` and `highest_only = TRUE` cannot be combined; choose one.")
   }
   if (rule == "prevalence") prevalence <- .number(prevalence, "prevalence", lower = 0, upper = 1)
-  gene <- as.character(tx2gene$gene_id[match(rownames(m), tx2gene$transcript_id)])
-  if (anyNA(gene)) .stopf("%s transcript(s) of `x` are not in `tx2gene`.", .fmt(sum(is.na(gene))))
+  .require_linear_scale(x, "tpm")
+  gene <- .match_tx2gene(tx2gene, rownames(m))
 
   v <- if (rule == "mean") matrix(rowMeans(m), ncol = 1L, dimnames = list(rownames(m), "mean")) else m
   gmax <- apply(v, 2L, function(col) stats::ave(col, gene, FUN = max))
@@ -94,7 +94,8 @@ rsem_select_isoforms <- function(x, tx2gene = attr(x, "tx2gene", exact = TRUE), 
     if (!is.null(min_fraction)) sprintf(", >= %s of the gene's top transcript", format(min_fraction)) else "",
     if (highest_only) ", top transcript only" else "", rule
   ))
-  res <- .as_table(m[keep, , drop = FALSE])
+  res <- .as_table(m[keep, , drop = FALSE], from = x, step = "select isoforms")
+  if (is.null(attr(res, "reference_tx2gene", exact = TRUE))) attr(res, "reference_tx2gene") <- tx2gene
   tg <- tx2gene[match(rownames(res), tx2gene$transcript_id), , drop = FALSE]
   rownames(tg) <- NULL
   attr(res, "tx2gene") <- tg

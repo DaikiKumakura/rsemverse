@@ -4,7 +4,7 @@
 #' count, the TPM and the effective length) into tables with the same genes and
 #' samples. The values that differential expression tools need together are in
 #' one object, and the files are checked once for the same genes in the same
-#' order, as in [rsem_read()], which does the reading for each value.
+#' order, as in [rsem_read()], with one parse per file.
 #'
 #' @inheritParams rsem_read
 #' @param assays One or more of the `expr` values of [rsem_read()]; the default
@@ -17,6 +17,8 @@
 #'   `assays`. Every table has the same row and column names, and the
 #'   attributes of [rsem_read()] (`"gene_ids"`, `"zero_length"`, `"tx2gene"`) are
 #'   carried on the list.
+#'   Use `x[rows, samples]` to select and reorder identifiers or positions
+#'   across every assay while retaining provenance.
 #' @examples
 #' \dontrun{
 #' a <- rsem_import("rsem", assays = c("count", "tpm", "length"))
@@ -30,20 +32,14 @@ rsem_import <- function(data = "data", metadata = "metadata.csv", assays = c("co
   if (!is.character(assays) || !length(assays) || anyNA(assays) || anyDuplicated(assays)) {
     .stopf("`assays` must be one or more different values of `expr` in rsem_read().")
   }
-  tabs <- lapply(assays, function(a) {
-    suppressMessages(rsem_read(
-      data = data, metadata = metadata, species = species, expr = a, level = level, id = id,
-      sample_from = sample_from, validate_reference = validate_reference, allow_reorder = allow_reorder,
-      annotation = annotation
-    ))
-  })
-  names(tabs) <- assays
+  tabs <- suppressMessages(.read_assays(data, metadata, species, assays, level, id, sample_from,
+                                        validate_reference, allow_reorder, annotation))
   ref_rows <- rownames(tabs[[1L]])
   ref_cols <- colnames(tabs[[1L]])
   same <- vapply(tabs, function(t) identical(rownames(t), ref_rows) && identical(colnames(t), ref_cols), logical(1))
   if (!all(same)) .stopf("Internal error: the assays %s do not have the same rows and samples.", toString(names(tabs)[!same]))
   out <- structure(tabs, class = c("rsem_assays", "list"))
-  for (a in c("gene_ids", "zero_length", "tx2gene")) {
+  for (a in c("gene_ids", "zero_length", "tx2gene", "reference_tx2gene", "provenance")) {
     for (t in tabs) {
       v <- attr(t, a, exact = TRUE)
       if (!is.null(v)) { attr(out, a) <- v; break }
@@ -54,13 +50,30 @@ rsem_import <- function(data = "data", metadata = "metadata.csv", assays = c("co
     "rsem_import: %d samples, %d rows; assays: %s",
     length(ref_cols), length(ref_rows), paste(assays, collapse = ", ")
   ))
-  out
+  .record_step_params(out, list(assays = assays, level = level, id = id,
+                                validate_reference = validate_reference, allow_reorder = allow_reorder))
 }
 
 #' @export
 print.rsem_assays <- function(x, ...) {
   cat(sprintf("<rsem_assays> %d assays (%s), %d rows x %d samples\n", length(x), paste(names(x), collapse = ", "), nrow(x[[1L]]), ncol(x[[1L]])))
   invisible(x)
+}
+
+#' @export
+`[.rsem_assays` <- function(x, i, j, ..., drop = FALSE) {
+  if (nargs() < 3L) return(NextMethod("["))
+  rsem_validate(x)
+  dims <- dimnames(x[[1L]])
+  index <- function(ids, sel) {
+    selected <- stats::setNames(seq_along(ids), ids)[sel]
+    if (anyNA(selected) || anyDuplicated(selected)) .stopf("Selection requires existing, unique IDs or indices.")
+    unname(selected)
+  }
+  rows <- if (missing(i)) seq_along(dims[[1L]]) else index(dims[[1L]], i)
+  cols <- if (missing(j)) seq_along(dims[[2L]]) else index(dims[[2L]], j)
+  if (!length(cols)) .stopf("Select at least one sample.")
+  .slice_assays(x, rows, cols, "subset assays")
 }
 
 #' The list that tximport returns, from RSEM values read by rsem_import()
@@ -100,9 +113,11 @@ rsem_as_tximport <- function(x, zero_length = "stop") {
   if (is.data.frame(ids) && anyDuplicated(ids$gene[ids$gene %in% rownames(x$count)])) {
     .stopf("Some rows combine several gene IDs (rsem_id_report() lists them); their length is not an RSEM length. Use rsem_import(id = \"original\").")
   }
-  counts <- as.matrix(x$count)
-  abundance <- as.matrix(x$tpm)
-  len <- as.matrix(x$length)
+  rsem_validate(x)
+  counts <- .expr_matrix(x$count)
+  abundance <- .expr_matrix(x$tpm)
+  len <- .expr_matrix(x$length)
+  for (assay in need) .require_linear_scale(x[[assay]], assay)
   zero_rows <- which(rowSums(len == 0) > 0L)
   if (length(zero_rows)) {
     if (zero_length == "stop") {
@@ -113,6 +128,7 @@ rsem_as_tximport <- function(x, zero_length = "stop") {
     }
     if (zero_length == "drop") {
       keep <- setdiff(seq_len(nrow(len)), zero_rows)
+      if (!length(keep)) .stopf("Every row has an effective length of 0 in at least one sample.")
       message(sprintf(
         "rsem_as_tximport: %d genes with an effective length of 0 removed (their expected counts add up to %s of %s)",
         length(zero_rows), format(round(sum(counts[zero_rows, , drop = FALSE]), 1)), format(round(sum(counts), 1))

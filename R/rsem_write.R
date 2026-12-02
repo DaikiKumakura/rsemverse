@@ -27,38 +27,68 @@
 #'
 #' @return `file`, invisibly.
 #'
+#' @param provenance_file Optional path to an RDS sidecar containing the
+#'   identifiers, processing history and provenance of the exported table.
 #' @examples
 #' x <- data.frame(S1 = c(1.5, 2), S2 = c(3, 4), row.names = c("TP53", "GAPDH"))
 #' f <- tempfile(fileext = ".tsv")
 #' rsem_write(x, f)
 #' readLines(f)
 #' @export
-rsem_write <- function(x, file, ids = attr(x, "gene_ids", exact = TRUE), annotation = NULL, format = "tsv") {
+rsem_write <- function(x, file, ids = attr(x, "gene_ids", exact = TRUE), annotation = NULL, format = "tsv",
+                       provenance_file = NULL) {
   if (!is.character(file) || length(file) != 1L || is.na(file) || !nzchar(file)) .stopf("`file` must be a file path.")
   format <- .choice(format, c("tsv", "gct"), "format")
   m <- .expr_matrix(x, nonnegative = FALSE, allow_na = TRUE)
+  if (any(grepl("[\t\r\n]", c(rownames(m), colnames(m))))) {
+    .stopf("Feature and sample IDs cannot contain tabs or line breaks.")
+  }
+  if (!is.null(ids)) {
+    if (!is.data.frame(ids) || !all(c("gene", "gene_id") %in% names(ids))) {
+      .stopf("`ids` must have gene and gene_id columns.")
+    }
+    if (anyNA(ids[c("gene", "gene_id")]) || any(!nzchar(trimws(ids$gene_id))) ||
+        any(grepl("[\t\r\n]", ids$gene_id))) .stopf("`ids` contains empty or invalid gene IDs.")
+    if (!all(rownames(m) %in% ids$gene)) .stopf("`ids` does not cover all rows of `x`.")
+  }
+  if (!is.null(provenance_file) &&
+      (!is.character(provenance_file) || length(provenance_file) != 1L ||
+       is.na(provenance_file) || !nzchar(provenance_file) || !dir.exists(dirname(provenance_file)) ||
+       identical(file.path(normalizePath(dirname(file)), basename(file)),
+                 file.path(normalizePath(dirname(provenance_file)), basename(provenance_file))))) {
+    .stopf("`provenance_file` must be a separate output path in an existing directory.")
+  }
+  write_provenance <- function() {
+    if (!is.null(provenance_file)) {
+      properties <- attributes(x)
+      properties[c("class", "names", "row.names", "dim", "dimnames")] <- NULL
+      saveRDS(list(format = format, gene_ids = ids, rows = rownames(m), samples = colnames(m),
+                   annotation = annotation, steps = rsem_steps(x, "records"), properties = properties),
+              provenance_file)
+    }
+  }
   if (format == "gct") {
     if (grepl("\\.gz$", file)) .stopf("A GCT file is written as plain text; use a file name ending in .gct.")
     con <- file(file, "w")
-    on.exit(close(con))
-    writeLines(c("#1.2", paste(nrow(m), ncol(m), sep = "	"), paste(c("Name", "Description", colnames(m)), collapse = "	")), con)
     body <- data.frame(Name = rownames(m), Description = "NA", as.data.frame(m, check.names = FALSE), check.names = FALSE, stringsAsFactors = FALSE)
-    utils::write.table(body, con, sep = "	", quote = FALSE, row.names = FALSE, col.names = FALSE, na = "NA")
+    tryCatch({
+      writeLines(c("#1.2", paste(nrow(m), ncol(m), sep = "\t"), paste(c("Name", "Description", colnames(m)), collapse = "\t")), con)
+      utils::write.table(body, con, sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE, na = "NA")
+    }, finally = close(con))
+    write_provenance()
     message(sprintf("rsem_write: %s genes x %d samples to %s (GCT 1.2)", .fmt(nrow(m)), ncol(m), file))
     return(invisible(file))
   }
   out <- data.frame(gene = rownames(m), stringsAsFactors = FALSE)
   if (!is.null(ids)) {
-    if (!is.data.frame(ids) || !all(c("gene", "gene_id") %in% names(ids))) {
-      .stopf("`ids` must be the attribute \"gene_ids\" of a table from rsem_read() (columns gene and gene_id).")
-    }
     joined <- tapply(ids$gene_id, ids$gene, paste, collapse = ";")
     out$gene_id <- unname(joined[out$gene])
-    if (anyNA(out$gene_id)) .stopf("`ids` does not cover %s row(s) of `x`; it belongs to another table.", .fmt(sum(is.na(out$gene_id))))
   }
   if (!is.null(annotation)) out$gene_type <- .annotate_rows(out$gene, .read_annotation(annotation), ids)
+  if (length(intersect(names(out), colnames(m)))) .stopf("Sample IDs collide with TSV identifier columns.")
   out <- cbind(out, as.data.frame(m, check.names = FALSE), stringsAsFactors = FALSE)
   data.table::fwrite(out, file, sep = "\t", quote = FALSE, na = "NA", compress = if (grepl("\\.gz$", file)) "gzip" else "none")
+  write_provenance()
   message(sprintf(
     "rsem_write: %s genes x %d samples to %s (columns: %s)",
     .fmt(nrow(m)), ncol(m), file, paste(c(setdiff(names(out), colnames(m)), "samples"), collapse = ", ")

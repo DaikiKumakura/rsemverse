@@ -76,13 +76,24 @@
 #' @export
 rsem_filter <- function(x, expr = attr(x, "expr", exact = TRUE), method = NULL, min_value = NULL, min_samples = 0.2, n_top = 2000,
                         group = NULL, design = NULL) {
+  if (inherits(x, "rsem_assays")) {
+    if (is.null(expr)) expr <- intersect(c("count", "tpm"), names(x))[1L]
+    expr <- .choice(expr, intersect(c("count", "tpm"), names(x)), "expr")
+    selected <- rsem_filter(x[[expr]], expr, method, min_value, min_samples, n_top, group, design)
+    return(.subset_assays(x, selected))
+  }
   # a normalized or log-transformed table has no expr; "variable" and "nonzero" do not need one
   if (is.null(expr) && is.character(method) && length(method) == 1L && method %in% c("variable", "nonzero")) expr <- "tpm"
   expr <- .need_expr(expr)
   expr <- .choice(expr, c("count", "tpm"), "expr")
   if (is.null(method)) method <- if (expr == "count") "edger" else "detected"
   method <- .choice(method, c("edger", "detected", "nonzero", "variable"), "method")
-  m <- .expr_matrix(x)
+  if (method %in% c("edger", "detected")) .require_linear_scale(x, expr)
+  transformed <- attr(x, "transform", exact = TRUE)
+  if (method == "variable" && length(transformed) && !identical(transformed, "log2")) {
+    .stopf("Variable-gene filtering supports linear or log2 values.")
+  }
+  m <- .expr_matrix(x, nonnegative = !(method == "variable" && identical(transformed, "log2")))
   n <- ncol(m)
   if ((!is.null(group) || !is.null(design)) && method != "edger") {
     .stopf("`group` and `design` are used by method = \"edger\" only.")
@@ -109,7 +120,14 @@ rsem_filter <- function(x, expr = attr(x, "expr", exact = TRUE), method = NULL, 
       how <- sprintf("the smallest of %d groups, %d samples", sum(sizes > 0L), k)
     } else if (!is.null(design)) {
       design <- as.matrix(design)
-      if (nrow(design) != n || anyNA(design)) .stopf("`design` needs one row per sample (%d) and no missing values.", n)
+      if (!is.numeric(design) || !ncol(design) || nrow(design) != n || any(!is.finite(design))) {
+        .stopf("`design` needs one finite numeric row per sample (%d).", n)
+      }
+      ids <- rownames(design)
+      if (!is.null(ids) && !identical(ids, as.character(seq_len(n)))) {
+        if (anyDuplicated(ids) || !setequal(ids, colnames(m))) .stopf("Design row names must match sample IDs.")
+        design <- design[colnames(m), , drop = FALSE]
+      }
       k <- 1 / max(stats::hat(design))
       how <- sprintf("1 / max leverage of the design = %s", format(signif(k, 4)))
     }
@@ -131,18 +149,25 @@ rsem_filter <- function(x, expr = attr(x, "expr", exact = TRUE), method = NULL, 
   } else {
     n_top <- .number(n_top, "n_top", lower = 1, integer = TRUE)
     if (n < 2L) .stopf("method = \"variable\" needs at least two samples.")
-    lm <- log2(m + 1)
+    lm <- if (identical(transformed, "log2")) m else log2(m + 1)
     v <- apply(lm, 1L, stats::var)
-    v[rowSums(m > 0) == 0] <- -Inf
+    if (identical(transformed, "log2")) {
+      v[v <= 0] <- -Inf
+    } else {
+      v[rowSums(m > 0) == 0] <- -Inf
+    }
     candidates <- which(is.finite(v))
     chosen <- candidates[order(-v[candidates])][seq_len(min(n_top, length(candidates)))]
     keep <- seq_len(nrow(m)) %in% chosen
-    rule <- sprintf("the %s genes with the largest variance of log2(%s + 1)", .fmt(sum(keep)), expr)
+    rule <- sprintf("the %s genes with the largest variance of %s", .fmt(sum(keep)),
+                    if (identical(transformed, "log2")) "input log2 values" else sprintf("log2(%s + 1)", expr))
   }
 
   message(sprintf(
     "rsem_filter (%s): kept %s of %s genes (%s); removed %s",
     method, .fmt(sum(keep)), .fmt(nrow(m)), rule, .fmt(sum(!keep))
   ))
-  .as_table(m[keep, , drop = FALSE], from = x, step = sprintf("filter: %s, kept %d of %d genes", method, sum(keep), nrow(m)))
+  res <- .as_table(m[keep, , drop = FALSE], from = x, step = sprintf("filter: %s, kept %d of %d genes", method, sum(keep), nrow(m)))
+  .record_step_params(res, list(method = method, expr = expr, rule = rule,
+                                min_value = min_value, min_samples = min_samples, n_top = n_top))
 }

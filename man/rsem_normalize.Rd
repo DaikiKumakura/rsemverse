@@ -4,7 +4,12 @@
 \alias{rsem_normalize}
 \title{Normalize between samples}
 \usage{
-rsem_normalize(x, expr = attr(x, "expr", exact = TRUE), method)
+rsem_normalize(
+  x,
+  expr = attr(x, "expr", exact = TRUE),
+  method,
+  library_size = NULL
+)
 }
 \arguments{
 \item{x}{The gene by sample table, as returned by \code{\link[=rsem_read]{rsem_read()}}: gene
@@ -15,6 +20,10 @@ sample.}
 
 \item{method}{For counts: \code{"cpm"}, \code{"tmm"}, \code{"tmmwsp"}, \code{"upper_quartile"}, \code{"deseq2"}
 or \code{"quantile"}. For TPM: \code{"quantile"}. Required.}
+
+\item{library_size}{For CPM, positive finite library sizes. Named values
+are matched by sample ID. Unnamed values follow the sample column order.
+By default the totals of the supplied rows are used.}
 }
 \value{
 A data frame of normalized values in the same layout as \code{x}.

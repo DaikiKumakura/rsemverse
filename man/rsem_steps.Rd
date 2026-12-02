@@ -4,10 +4,13 @@
 \alias{rsem_steps}
 \title{What was done to a table}
 \usage{
-rsem_steps(x)
+rsem_steps(x, format = "text")
 }
 \arguments{
 \item{x}{A table made by \code{\link[=rsem_read]{rsem_read()}} or one of the functions that take and return a table.}
+
+\item{format}{\code{"text"} for the original character vector or \code{"records"}
+for a data frame with step order, operation, description and parameters.}
 }
 \value{
 A character vector with one element per step, oldest first; \code{character(0)} for a table
