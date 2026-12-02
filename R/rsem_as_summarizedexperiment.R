@@ -30,8 +30,9 @@ rsem_as_summarizedexperiment <- function(x, metadata = NULL) {
   } else {
     .stopf("`x` must be the result of rsem_import() or a table from rsem_read().")
   }
-  first <- tabs[[1L]]
-  assays <- lapply(tabs, function(t) as.matrix(t))
+  rsem_validate(x)
+  assays <- lapply(tabs, function(t) .expr_matrix(t, nonnegative = FALSE, allow_na = TRUE))
+  first <- assays[[1L]]
   col_data <- S4Vectors::DataFrame(row.names = colnames(first))
   if (!is.null(metadata)) {
     meta <- .read_sample_table(metadata)
@@ -48,9 +49,14 @@ rsem_as_summarizedexperiment <- function(x, metadata = NULL) {
     joined <- tapply(ids$gene_id, ids$gene, paste, collapse = ";")
     row_data$gene_id <- as.vector(joined[rownames(first)])
   }
-  steps <- attr(x, "steps", exact = TRUE)
+  keys <- c("expr", "gene_ids", "tx2gene", "zero_length", "provenance", "normalization",
+            "factors", "transform", "transform_params", "reference", "reference_genes",
+            "reference_tx2gene", "step_details")
+  meta_attrs <- function(t) attributes(t)[intersect(keys, names(attributes(t)))]
+  provenance <- c(meta_attrs(x), list(steps = rsem_steps(x), step_records = rsem_steps(x, "records"),
+                                     assays = lapply(tabs, meta_attrs)))
   SummarizedExperiment::SummarizedExperiment(
     assays = assays, colData = col_data, rowData = row_data,
-    metadata = list(steps = if (is.null(steps)) character(0) else steps)
+    metadata = provenance
   )
 }

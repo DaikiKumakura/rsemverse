@@ -16,7 +16,7 @@
 
 # Gene rows of a GTF as a data frame (gene_id without version, gene_name,
 # gene_type). `annotation` may also be a data frame with these columns.
-.read_annotation <- function(annotation, need_type = TRUE) {
+.read_annotation <- function(annotation, need_type = TRUE, retain_conflicts = FALSE) {
   if (is.data.frame(annotation)) {
     a <- as.data.frame(annotation, stringsAsFactors = FALSE)
     need <- c("gene_id", if (need_type) "gene_type")
@@ -47,6 +47,14 @@
       out <- data.frame(gene_id = ids, stringsAsFactors = FALSE)
       for (f in c("gene_name", "gene_type")) {
         d <- df[!is.na(df[[f]]), , drop = FALSE]
+        if (retain_conflicts) {
+          priority <- stats::setNames(d$prio[!duplicated(d$gene_id)], d$gene_id[!duplicated(d$gene_id)])
+          d <- d[d$prio == priority[d$gene_id], , drop = FALSE]
+          values <- tapply(d[[f]], d$gene_id, function(v) paste(sort(unique(v)), collapse = ";"))
+          out[[f]] <- unname(values[ids])
+          out[[paste0(f, "_prio")]] <- unname(priority[ids])
+          next
+        }
         d <- d[!duplicated(d$gene_id), , drop = FALSE]
         out[[f]] <- d[[f]][match(ids, d$gene_id)]
         out[[paste0(f, "_prio")]] <- d$prio[match(ids, d$gene_id)]
@@ -59,7 +67,17 @@
       out <- data.frame(gene_id = ids, stringsAsFactors = FALSE)
       for (f in c("gene_name", "gene_type")) {
         d <- p[!is.na(p[[f]]), c("gene_id", f, paste0(f, "_prio")), drop = FALSE]
-        d <- d[order(d[[paste0(f, "_prio")]]), , drop = FALSE]
+        prio <- paste0(f, "_prio")
+        d <- d[order(d[[prio]]), , drop = FALSE]
+        if (retain_conflicts) {
+          priority <- stats::setNames(d[[prio]][!duplicated(d$gene_id)], d$gene_id[!duplicated(d$gene_id)])
+          d <- d[d[[prio]] == priority[d$gene_id], , drop = FALSE]
+          values <- tapply(d[[f]], d$gene_id, function(v) {
+            paste(sort(unique(unlist(strsplit(v, ";", fixed = TRUE)))), collapse = ";")
+          })
+          out[[f]] <- unname(values[ids])
+          next
+        }
         d <- d[!duplicated(d$gene_id), , drop = FALSE]
         out[[f]] <- d[[f]][match(ids, d$gene_id)]
       }
@@ -114,7 +132,11 @@
     .stopf("`annotation` must be a path to a GTF file or a data frame.")
   }
   a$gene_id <- .strip_ensembl_version(a$gene_id)
-  a[!is.na(a$gene_id), , drop = FALSE]
+  for (key in c("gene_name", "gene_type")) {
+    a[[key]] <- trimws(as.character(a[[key]]))
+    a[[key]][!nzchar(a[[key]])] <- NA_character_
+  }
+  a[!is.na(a$gene_id) & nzchar(trimws(a$gene_id)), , drop = FALSE]
 }
 
 # Gene type for each row: through the original gene IDs behind the row when
@@ -135,7 +157,8 @@
     t_id <- by_id[.strip_ensembl_version(ids$gene_id)]
     hit <- !is.na(t_id)
     via <- tapply(unname(t_id[hit]), ids$gene[hit], function(v) join(unlist(strsplit(v, ";", fixed = TRUE))))
-    type <- ifelse(is.na(type), unname(via[genes]), type)
+    mapped <- unname(via[genes])
+    type <- ifelse(is.na(mapped), type, mapped)
   }
   miss <- is.na(type)
   type[miss] <- unname(by_name[genes[miss]])
@@ -192,7 +215,7 @@ rsem_biotype_profile <- function(x, annotation, types = NULL, ids = attr(x, "gen
                                  total = NULL) {
   m <- .expr_matrix(x)
   total_arg <- total
-  ann <- .read_annotation(annotation)
+  ann <- .read_annotation(annotation, retain_conflicts = TRUE)
   type <- .annotate_rows(rownames(m), ann, ids)
   type[is.na(type)] <- "unannotated"
   type[grepl(";", type)] <- "multiple"
@@ -205,15 +228,16 @@ rsem_biotype_profile <- function(x, annotation, types = NULL, ids = attr(x, "gen
   if (is.null(total)) {
     total <- colSums(m)
   } else {
-    if (!is.numeric(total) || length(total) != ncol(m) || anyNA(total) || any(total < 0)) {
+    if (!is.numeric(total) || length(total) != ncol(m) || any(!is.finite(total) | total < 0)) {
       .stopf("`total` needs one number per sample (%d), not negative.", ncol(m))
     }
     if (!is.null(names(total))) {
-      if (!setequal(names(total), colnames(m))) .stopf("The names of `total` must be the sample names of `x`.")
+      if (anyDuplicated(names(total)) || !setequal(names(total), colnames(m))) .stopf("The names of `total` must be the sample names of `x`.")
       total <- total[colnames(m)]
     }
   }
   total <- as.numeric(total)
+  if (any(!is.finite(total))) .stopf("Sample totals must be finite.")
   zero <- total == 0
   rows <- lapply(types, function(t) {
     sel <- type == t
@@ -225,6 +249,7 @@ rsem_biotype_profile <- function(x, annotation, types = NULL, ids = attr(x, "gen
   })
   out <- do.call(rbind, rows)
   rownames(out) <- NULL
+  attr(out, "annotation_coverage") <- mean(type != "unannotated")
   message(sprintf(
     "rsem_biotype_profile: %s genes x %d samples; shares of the %s; %s of the genes not in the annotation%s%s",
     .fmt(nrow(m)), ncol(m), if (is.null(total_arg)) "total of the genes in `x`" else "totals given in `total`",
@@ -232,5 +257,37 @@ rsem_biotype_profile <- function(x, annotation, types = NULL, ids = attr(x, "gen
     if (any(zero)) paste0("; total 0, share NA: ", paste(colnames(m)[zero], collapse = ", ")) else "",
     if (length(absent)) paste0("; not in the annotation, so not measurable (NA): ", paste(absent, collapse = ", ")) else ""
   ))
+  out
+}
+
+#' Check annotation coverage and ID conflicts
+#'
+#' @inheritParams rsem_biotype_profile
+#' @return A data frame with one row per expression feature, assigned
+#'   biotype(s), annotation status, annotation conflict and merged-ID flags.
+#'   The fraction annotated is stored in the `"coverage"` attribute.
+#' @export
+rsem_annotation_qc <- function(x, annotation, ids = attr(x, "gene_ids", exact = TRUE)) {
+  if (inherits(x, "rsem_assays")) {
+    rsem_validate(x)
+    x <- x[[1L]]
+  }
+  genes <- rownames(.expr_matrix(x, nonnegative = FALSE, allow_na = TRUE))
+  ann <- .read_annotation(annotation, retain_conflicts = TRUE)
+  types <- .annotate_rows(genes, ann, ids)
+  n_ids <- if (is.null(ids)) rep(1L, length(genes)) else
+    tabulate(match(ids$gene, genes), nbins = length(genes))
+  reference_ids <- if (is.null(ids)) stats::setNames(genes, genes) else stats::setNames(ids$gene_id, ids$gene)
+  ann_names <- split(ann$gene_name, ann$gene_id)
+  conflict_names <- names(ann_names)[vapply(ann_names, function(v) {
+    v <- unique(v[!is.na(v) & nzchar(v)])
+    length(v) > 1L || any(grepl(";", v, fixed = TRUE))
+  }, logical(1))]
+  name_conflict <- names(reference_ids)[.strip_ensembl_version(reference_ids) %in% conflict_names]
+  out <- data.frame(feature_id = genes, biotype = types, annotated = !is.na(types),
+                    biotype_conflict = !is.na(types) & grepl(";", types),
+                    name_conflict = genes %in% name_conflict,
+                    n_original_ids = n_ids, id_collision = n_ids > 1L)
+  attr(out, "coverage") <- mean(out$annotated)
   out
 }

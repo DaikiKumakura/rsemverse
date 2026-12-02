@@ -9,7 +9,8 @@ rsem_reconcile(
   isoform_data = data,
   columns = c("expected_count", "TPM", "FPKM"),
   sample_from = "filename",
-  tolerance_extra = 1e-06
+  tolerance_extra = 1e-06,
+  metadata = NULL
 )
 }
 \arguments{
@@ -27,6 +28,9 @@ compared; the posterior deviation, the interval bounds and the quartile variatio
 
 \item{tolerance_extra}{Added to the rounding bound, to allow for files that
 were written with more digits (default \code{1e-6}).}
+
+\item{metadata}{Optional \code{\link[=rsem_manifest]{rsem_manifest()}} mapping gene and isoform files
+to the same sample IDs.}
 }
 \value{
 A data frame with one row per sample and column: \code{n_genes} compared,

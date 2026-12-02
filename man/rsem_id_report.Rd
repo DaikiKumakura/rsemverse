@@ -4,11 +4,14 @@
 \alias{rsem_id_report}
 \title{Which gene IDs were merged into the same row}
 \usage{
-rsem_id_report(x)
+rsem_id_report(x, impact = FALSE)
 }
 \arguments{
 \item{x}{A table from \code{\link[=rsem_read]{rsem_read()}} or a function that keeps its \code{"gene_ids"}
 attribute.}
+
+\item{impact}{Include per-sample values and, for additive linear data, the
+fraction of each sample total in merged rows as an attribute.}
 }
 \value{
 A data frame with one row per merged row: \code{gene} (the row name),

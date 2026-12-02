@@ -78,6 +78,10 @@
 #' @export
 rsem_subset <- function(x, species, keep = NULL, remove = NULL, annotation = NULL,
                         ids = attr(x, "gene_ids", exact = TRUE)) {
+  if (inherits(x, "rsem_assays")) {
+    rsem_validate(x)
+    return(.subset_assays(x, rsem_subset(x[[1L]], species, keep, remove, annotation, ids)))
+  }
   groups <- c("protein_coding", "mito", "ribo", "hb", "sex", "ercc", names(.gtf_groups))
   check <- function(g, name) {
     if (is.null(g)) return(character(0))
@@ -92,6 +96,12 @@ rsem_subset <- function(x, species, keep = NULL, remove = NULL, annotation = NUL
   wanted <- union(keep, remove)
   gtf <- intersect(wanted, names(.gtf_groups))
   orgdb_groups <- setdiff(wanted, names(.gtf_groups))
+  gtf_groups <- .gtf_groups
+  if (!is.null(annotation) && "protein_coding" %in% wanted) {
+    gtf <- union(gtf, "protein_coding")
+    orgdb_groups <- setdiff(orgdb_groups, "protein_coding")
+    gtf_groups$protein_coding <- c("protein_coding", "protein-coding")
+  }
   if (length(orgdb_groups)) {
     if (missing(species)) .stopf("`species` must be \"human\" or \"mouse\".")
     species <- .choice(species, c("human", "mouse"), "species")
@@ -99,7 +109,7 @@ rsem_subset <- function(x, species, keep = NULL, remove = NULL, annotation = NUL
   if (length(gtf) && is.null(annotation)) {
     .stopf("The group(s) %s need the gene types of a GTF file: give `annotation`.", paste(gtf, collapse = ", "))
   }
-  m <- .expr_matrix(x, nonnegative = FALSE)
+  m <- .expr_matrix(x, nonnegative = FALSE, allow_na = TRUE)
 
   member <- matrix(FALSE, nrow(m), length(wanted), dimnames = list(rownames(m), wanted))
   if (length(orgdb_groups)) member[, orgdb_groups] <- .gene_groups(rownames(m), species, orgdb_groups)
@@ -107,11 +117,11 @@ rsem_subset <- function(x, species, keep = NULL, remove = NULL, annotation = NUL
     ann <- .read_annotation(annotation)
     type <- .annotate_rows(rownames(m), ann, ids)
     for (g in gtf) {
-      if (!any(ann$gene_type %in% .gtf_groups[[g]])) {
-        .stopf("The annotation has no gene of type %s, so \"%s\" cannot be evaluated.", paste(.gtf_groups[[g]], collapse = "/"), g)
+      if (!any(ann$gene_type %in% gtf_groups[[g]])) {
+        .stopf("The annotation has no gene of type %s, so \"%s\" cannot be evaluated.", paste(gtf_groups[[g]], collapse = "/"), g)
       }
       member[, g] <- vapply(strsplit(ifelse(is.na(type), "", type), ";", fixed = TRUE),
-                            function(t) any(t %in% .gtf_groups[[g]]), logical(1))
+                            function(t) any(t %in% gtf_groups[[g]]), logical(1))
     }
   }
   report <- vapply(wanted, function(g) sprintf("%s %s", g, .fmt(sum(member[, g]))), character(1))
@@ -126,7 +136,8 @@ rsem_subset <- function(x, species, keep = NULL, remove = NULL, annotation = NUL
     if (length(remove)) paste0("; remove ", paste(remove, collapse = ", ")) else "",
     paste(report, collapse = ", ")
   ))
-  .as_table(m[selected, , drop = FALSE], from = x, step = sprintf("subset: kept %d of %d genes", sum(selected), nrow(m)))
+  res <- .as_table(m[selected, , drop = FALSE], from = x, step = sprintf("subset: kept %d of %d genes", sum(selected), nrow(m)))
+  .record_step_params(res, list(keep = keep, remove = remove))
 }
 
 # Logical matrix: genes x requested groups.

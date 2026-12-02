@@ -1,3 +1,41 @@
+# Analysis integrity checks
+
+From the repository root, with the updated package installed, run the GEO
+check and the import benchmark.
+
+```bash
+Rscript validation/independent-rsem.R /path/to/geo-cache
+Rscript validation/benchmark-import.R 84e1224
+```
+
+The GEO check pins the source files by MD5 and compares count, TPM and
+effective length with `read.delim()` and tximport. It uses two samples from
+each study. The zebrafish check also reconciles the gene and isoform tables.
+
+| GEO series | Organism | Genes per sample |
+| --- | --- | ---: |
+| [GSE203375](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE203375) | Human | 58,735 |
+| [GSE265969](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE265969) | Mouse | 56,953 |
+| [GSE207457](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE207457) | Zebrafish | 32,520 |
+| [GSE266088](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE266088) | White-footed mouse | 31,685 |
+
+The benchmark imports three assays for 60,000 genes across 12 uncompressed
+files and checks exact equality with the baseline. Its memory column reports
+the sum of the two R heap high-water marks above the pre-import heap, in MiB.
+In three separate Windows processes per version (R 4.5.3), median import time
+was 0.64 s for the baseline and 0.56 s for the update. Median peak working
+set, including R startup, was 154.5 MiB and 158.9 MiB respectively.
+Timing varied with the benchmark setup.
+
+The model validation requires an RSEM 1.3.3 build with its executables in
+one directory. Use a new output directory. The generator writes four small
+inputs covering single-end, paired-end and quality-score options.
+
+```bash
+python3 validation/generate-model-fixtures.py /path/to/rsem /path/to/new-model-output
+Rscript validation/check-model-fixtures.R /path/to/new-model-output
+```
+
 # Real-data check on ENCODE RSEM files
 
 `encode-k562.R` runs `rsem_read()` and the functions that prepare the table

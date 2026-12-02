@@ -4,16 +4,25 @@
 \alias{rsem_noise_qc}
 \title{The share of reads that RSEM explains as background noise}
 \usage{
-rsem_noise_qc(data = "data", metadata = NULL, sample_from = "filename")
+rsem_noise_qc(
+  data = "data",
+  metadata = NULL,
+  sample_from = "filename",
+  transcript_count = NULL
+)
 }
 \arguments{
 \item{data}{Directory that contains the RSEM files.}
 
-\item{metadata}{Path to the metadata CSV, or \code{NULL} to find the files in
-\code{data} (see Input).}
+\item{metadata}{Path to the metadata CSV, an \code{\link[=rsem_manifest]{rsem_manifest()}}, or
+\code{NULL} to find the files in \code{data} (see Input).}
 
 \item{sample_from}{With \code{metadata = NULL}: \code{"filename"} (the default) or
 \code{"parent_dir"}.}
+
+\item{transcript_count}{Optional transcript counts for the samples, in
+sample order or named by sample ID. The noise component is counted
+separately.}
 }
 \value{
 A data frame with one row per sample: \code{sample_id},

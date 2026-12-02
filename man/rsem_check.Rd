@@ -8,7 +8,8 @@ rsem_check(
   data = "data",
   metadata = NULL,
   level = "gene",
-  sample_from = "filename"
+  sample_from = "filename",
+  required_columns = NULL
 )
 }
 \arguments{
@@ -17,6 +18,9 @@ finds the files.}
 
 \item{level}{\code{"gene"} (\verb{*.genes.results}) or \code{"isoform"}
 (\verb{*.isoforms.results}).}
+
+\item{required_columns}{RSEM column names to require. When \code{NULL}, missing
+standard value columns are reported as warnings.}
 }
 \value{
 A data frame with one row per finding: \code{severity}, \code{check},

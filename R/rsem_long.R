@@ -97,6 +97,7 @@ rsem_long <- function(x, metadata = NULL) {
   }
   if (!"sample_id" %in% names(meta)) .stopf("The sample table must have a 'sample_id' column.")
   meta$sample_id <- trimws(as.character(meta$sample_id))
+  if (anyDuplicated(names(meta))) .stopf("The sample table contains duplicate column names.")
   if (anyNA(meta$sample_id) || any(!nzchar(meta$sample_id))) .stopf("The sample table contains missing or empty sample_id values.")
   if (anyDuplicated(meta$sample_id)) {
     .stopf("The sample table contains duplicated sample_id values: %s", paste(unique(meta$sample_id[duplicated(meta$sample_id)]), collapse = ", "))

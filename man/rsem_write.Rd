@@ -9,7 +9,8 @@ rsem_write(
   file,
   ids = attr(x, "gene_ids", exact = TRUE),
   annotation = NULL,
-  format = "tsv"
+  format = "tsv",
+  provenance_file = NULL
 )
 }
 \arguments{
@@ -35,6 +36,9 @@ samples, then \code{Name} (the gene), \code{Description} (\code{NA}) and one col
 sample). Values are written as they are: GSEA expects normalized values
 (not raw counts), and ssGSEA gene-level TPM. The gene IDs and the gene
 type are not written in the GCT file.}
+
+\item{provenance_file}{Optional path to an RDS sidecar containing the
+identifiers, processing history and provenance of the exported table.}
 }
 \value{
 \code{file}, invisibly.

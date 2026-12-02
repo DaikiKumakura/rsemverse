@@ -25,6 +25,11 @@
 #' rsem_length_profile(len)
 #' @export
 rsem_length_profile <- function(x) {
+  .require_linear_scale(x, "length")
+  ids <- attr(x, "gene_ids", exact = TRUE)
+  if (is.data.frame(ids) && anyDuplicated(ids$gene[ids$gene %in% rownames(x)])) {
+    warning("Some rows have TPM-weighted lengths across genes sharing a symbol.", call. = FALSE)
+  }
   m <- .expr_matrix(x)
   mu <- rowMeans(m)
   s <- if (ncol(m) > 1L) sqrt(rowSums((m - mu)^2) / (ncol(m) - 1)) else rep(NA_real_, nrow(m))

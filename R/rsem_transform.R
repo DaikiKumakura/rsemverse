@@ -88,5 +88,9 @@ rsem_transform <- function(x, method, pseudocount = 1) {
   message(sprintf("rsem_transform: %s genes x %d samples; %s", .fmt(nrow(m)), ncol(m), paste(notes, collapse = ", then ")))
   res <- .as_table(m, from = x, step = paste("transform:", paste(notes, collapse = ", then ")), keep_expr = FALSE)
   attr(res, "transform") <- done
-  res
+  params <- lapply(method, function(s) {
+    list(method = s, parameters = if (s == "log2") list(pseudocount = pseudocount) else list())
+  })
+  attr(res, "transform_params") <- c(attr(x, "transform_params", exact = TRUE), params)
+  .record_step_params(res, params)
 }

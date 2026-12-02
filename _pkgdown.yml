@@ -34,7 +34,7 @@ navbar:
       text: Downloads
       menu:
         - text: Release
-          href: "https://github.com/DaikiKumakura/rsemverse/releases/tag/v0.8.0"
+          href: "https://github.com/DaikiKumakura/rsemverse/releases/latest"
         - text: R-universe
           href: "https://daikikumakura.r-universe.dev/rsemverse"
         - text: Zenodo
@@ -48,12 +48,15 @@ reference:
     contents:
       - rsem_read
       - rsem_import
+      - rsem_manifest
   - title: "Prepare"
     desc: "Each takes a table and returns a table, so they chain with |>."
     contents:
       - rsem_filter
       - rsem_subset
       - rsem_normalize
+      - rsem_fit_normalization
+      - rsem_apply_normalization
       - rsem_transform
       - rsem_fit_reference
       - rsem_apply_reference
@@ -62,6 +65,7 @@ reference:
   - title: "Check the files"
     contents:
       - rsem_check
+      - rsem_validate
       - rsem_reconcile
       - rsem_id_report
   - title: "QC"
@@ -71,8 +75,11 @@ reference:
       - rsem_mapping_qc
       - rsem_alignment_profile
       - rsem_model_qc
+      - rsem_model_error_profile
       - rsem_noise_qc
       - rsem_biotype_profile
+      - rsem_annotation_qc
+      - rsem_uncertainty_profile
       - rsem_length_profile
       - rsem_detection_curve
   - title: "Transcripts"

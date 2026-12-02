@@ -50,7 +50,7 @@ rsem_mapping_qc <- function(data = "data", metadata = NULL, sample_from = "filen
   samples <- if (is.null(metadata)) {
     .discover_samples(data, "cnt", .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
   } else {
-    .read_samples(data, metadata)
+    .read_samples(data, metadata, "cnt")
   }
   rows <- lapply(seq_len(nrow(samples)), function(i) .read_cnt(samples$path[[i]], samples$sample_id[[i]], samples$ref[[i]]))
   out <- do.call(rbind, rows)
@@ -72,12 +72,11 @@ rsem_mapping_qc <- function(data = "data", metadata = NULL, sample_from = "filen
 }
 
 # First three lines of a .cnt file (comments after '#' are ignored).
-.read_cnt <- function(path, sample_id, ref) {
+.read_cnt <- function(path, sample_id, ref, lines = readLines(path, n = 3L, warn = FALSE)) {
   label <- sprintf("%s (sample %s)", ref, sample_id)
-  lines <- readLines(path, n = 3L, warn = FALSE)
   nums <- lapply(sub("#.*$", "", lines), function(l) suppressWarnings(as.numeric(strsplit(trimws(l), "[[:space:]]+")[[1L]])))
   ok <- length(nums) == 3L && length(nums[[1L]]) == 4L && length(nums[[2L]]) >= 3L && length(nums[[3L]]) >= 2L &&
-    !anyNA(unlist(nums[1:3])) && all(is.finite(unlist(nums[1:3]))) && all(unlist(nums[1:3]) >= 0)
+    all(vapply(nums, function(v) all(is.finite(v) & v >= 0 & v == floor(v)), logical(1)))
   if (!ok) .stopf("%s is not an RSEM .cnt file: expected the lines 'N0 N1 N2 N_tot', 'nUnique nMulti nUncertain' and 'nHits read_type'.", label)
   n <- nums[[1L]]; u <- nums[[2L]]; h <- nums[[3L]]
   if (abs(n[1L] + n[2L] + n[3L] - n[4L]) > 0.5) .stopf("%s: N_tot (%s) is not N0 + N1 + N2 (%s).", label, format(n[4L]), format(n[1L] + n[2L] + n[3L]))
@@ -113,14 +112,14 @@ rsem_alignment_profile <- function(data = "data", metadata = NULL, sample_from =
   samples <- if (is.null(metadata)) {
     suppressMessages(.discover_samples(data, "cnt", .choice(sample_from, c("filename", "parent_dir"), "sample_from")))
   } else {
-    .read_samples(data, metadata)
+    .read_samples(data, metadata, "cnt")
   }
   rows <- lapply(seq_len(nrow(samples)), function(i) {
     path <- samples$path[[i]]
     sid <- samples$sample_id[[i]]
     label <- sprintf("%s (sample %s)", samples$ref[[i]], sid)
-    totals <- .read_cnt(path, sid, samples$ref[[i]])
     lines <- readLines(path, warn = FALSE)
+    totals <- .read_cnt(path, sid, samples$ref[[i]], lines = utils::head(lines, 3L))
     lines <- trimws(sub("#.*$", "", lines[-seq_len(3L)]))
     lines <- lines[nzchar(lines)]
     if (!length(lines)) .stopf("%s has no histogram of alignments per read after its first three lines.", label)

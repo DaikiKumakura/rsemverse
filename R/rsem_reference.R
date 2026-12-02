@@ -101,7 +101,8 @@ rsem_fit_reference <- function(x, reference, metadata = NULL, group = NULL, tran
     .fmt(sum(s == 0))
   ))
   structure(
-    list(mean = mu, sd = s, samples = samples, transform = transform, pseudocount = pseudocount),
+    list(mean = mu, sd = s, samples = samples, transform = transform, pseudocount = pseudocount,
+         input = .reference_input(x), genes = rownames(m), row_ids = .reference_ids(x, m)),
     class = "rsem_reference"
   )
 }
@@ -115,6 +116,7 @@ rsem_apply_reference <- function(x, reference, zero_sd = "na") {
     .stopf("`x` is already log2-transformed (rsem_transform()), but the reference applies log2 itself; fit the reference with transform = \"none\" on log2 values, or apply it to untransformed values.")
   }
   m <- .expr_matrix(x, nonnegative = reference$transform == "log2")
+  .check_reference_input(x, m, reference)
   genes <- names(reference$mean)
   common <- rownames(m)[rownames(m) %in% genes]
   if (!length(common)) .stopf("No gene of `x` is in the reference.")
@@ -137,7 +139,55 @@ rsem_apply_reference <- function(x, reference, zero_sd = "na") {
   res <- .as_table(z, from = x, step = "reference z-score", keep_expr = FALSE)
   attr(res, "transform") <- c(attr(x, "transform", exact = TRUE), if (reference$transform == "log2") "log2", "zscore")
   attr(res, "reference") <- reference
-  res
+  attr(res, "reference_genes") <- list(missing = setdiff(genes, rownames(m)),
+                                        extra = setdiff(rownames(m), genes))
+  .record_step_params(res, list(transform = reference$transform, pseudocount = reference$pseudocount,
+                                zero_sd = zero_sd, reference_samples = reference$samples))
+}
+
+.reference_input <- function(x) {
+  p <- attr(x, "provenance", exact = TRUE)
+  normalization <- attr(x, "normalization", exact = TRUE)
+  normalization$factors <- NULL
+  list(expr = attr(x, "expr", exact = TRUE), transform = attr(x, "transform", exact = TRUE),
+       transform_params = attr(x, "transform_params", exact = TRUE), normalization = normalization,
+       annotation = if (is.null(p$annotation_md5)) p$annotation else p$annotation_md5,
+       annotation_package = p$annotation_package, annotation_version = p$annotation_version,
+       reference_sequence = if (is.list(p$reference)) p$reference$sequence_md5,
+       reference_annotation = if (is.list(p$reference)) p$reference$annotation_md5,
+       reference = if (is.list(p$reference)) p$reference$identifier else p$reference,
+       level = p$level, id = p$id, species = p$species)
+}
+
+.reference_ids <- function(x, m) {
+  ids <- attr(x, "gene_ids", exact = TRUE)
+  if (!is.null(ids)) {
+    return(tapply(ids$gene_id, ids$gene, function(v) paste(sort(unique(v), method = "radix"), collapse = ";")))
+  }
+  map <- attr(x, "tx2gene", exact = TRUE)
+  if (!is.null(map)) return(stats::setNames(.match_tx2gene(map, rownames(m)), rownames(m)))
+  NULL
+}
+
+.check_reference_input <- function(x, m, reference) {
+  actual <- .reference_input(x)
+  expected <- reference$input
+  scale_keys <- c("expr", "transform", "normalization")
+  have_scale <- function(info) any(lengths(info[scale_keys]) > 0L)
+  scale_known <- have_scale(expected) && have_scale(actual)
+  for (key in names(expected)) {
+    known <- (scale_known && key %in% scale_keys) ||
+      (!is.null(expected[[key]]) && !is.null(actual[[key]]))
+    if (known && !identical(expected[[key]], actual[[key]])) {
+      .stopf("Reference and input differ in %s.", key)
+    }
+  }
+  observed_ids <- .reference_ids(x, m)
+  common_ids <- intersect(names(reference$row_ids), names(observed_ids))
+  if (length(common_ids) && any(reference$row_ids[common_ids] != observed_ids[common_ids])) {
+    .stopf("Reference and input use different original IDs for one or more shared rows.")
+  }
+  invisible(NULL)
 }
 
 #' @rdname rsem_fit_reference

@@ -20,8 +20,8 @@ rsem_import(
 \arguments{
 \item{data}{Directory that contains the RSEM files.}
 
-\item{metadata}{Path to the metadata CSV, or \code{NULL} to find the files in
-\code{data} (see Input).}
+\item{metadata}{Path to the metadata CSV, an \code{\link[=rsem_manifest]{rsem_manifest()}}, or
+\code{NULL} to find the files in \code{data} (see Input).}
 
 \item{assays}{One or more of the \code{expr} values of \code{\link[=rsem_read]{rsem_read()}}; the default
 is the expected count, the TPM and the effective length.}
@@ -60,13 +60,15 @@ A list of class \code{rsem_assays} with one table per assay, named as in
 \code{assays}. Every table has the same row and column names, and the
 attributes of \code{\link[=rsem_read]{rsem_read()}} (\code{"gene_ids"}, \code{"zero_length"}, \code{"tx2gene"}) are
 carried on the list.
+Use \code{x[rows, samples]} to select and reorder identifiers or positions
+across every assay while retaining provenance.
 }
 \description{
 Reads more than one column of the RSEM files (for example the expected
 count, the TPM and the effective length) into tables with the same genes and
 samples. The values that differential expression tools need together are in
 one object, and the files are checked once for the same genes in the same
-order, as in \code{\link[=rsem_read]{rsem_read()}}, which does the reading for each value.
+order, as in \code{\link[=rsem_read]{rsem_read()}}, with one parse per file.
 }
 \examples{
 \dontrun{

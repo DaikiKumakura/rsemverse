@@ -13,8 +13,8 @@ rsem_alignment_profile(
 \arguments{
 \item{data}{Directory that contains the RSEM files.}
 
-\item{metadata}{Path to the metadata CSV, or \code{NULL} to find the files in
-\code{data} (see Input).}
+\item{metadata}{Path to the metadata CSV, an \code{\link[=rsem_manifest]{rsem_manifest()}}, or
+\code{NULL} to find the files in \code{data} (see Input).}
 
 \item{sample_from}{With \code{metadata = NULL}: \code{"filename"} (the default) or
 \code{"parent_dir"}.}

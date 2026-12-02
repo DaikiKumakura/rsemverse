@@ -13,9 +13,9 @@
 #' without quality scores, 1 single-end with, 2 paired-end without, 3
 #' paired-end with), the probability of a read from the forward strand, the
 #' fragment length distribution (`(lower, upper]`, one probability per length),
-#' the optional read length distribution of single-end models, and the read
-#' start position distribution (bins of a transcript). The sections after
-#' these (quality scores, sequencing error) are not read. In the files RSEM
+#' the optional read length distribution of single-end models or the mate
+#' length distribution of paired-end models, and the read
+#' start position distribution (bins of a transcript). In the files RSEM
 #' 1.3.3 wrote for the test data of this package, the number of bins and their
 #' probabilities follow the flag only when the RSPD was estimated
 #' (`--estimate-rspd`); without it the flag is followed by the next section.
@@ -30,6 +30,8 @@
 #' fragments.
 #'
 #' @inheritParams rsem_mapping_qc
+#' @param include_error Read the sequencing error section and include
+#'   `sequencing_error` in the result. Default false.
 #' @return A list of data frames:
 #'   * `sample_summary`: per sample `model_type`, `forward_prob`,
 #'     `length_lower` and `length_upper` (bounds of the distribution),
@@ -37,19 +39,25 @@
 #'     lengths, `rspd_estimated` and `rspd_bins`;
 #'   * `length_distribution`: `sample_id`, `length`, `probability`;
 #'   * `rspd`: `sample_id`, `bin` and `probability`, only for the samples in
-#'     which it was estimated.
+#'     which it was estimated;
+#'   * `read_length_distribution`: optional single-end read length and
+#'     paired-end mate length distributions, with the same columns as
+#'     `length_distribution`.
 #' @examples
 #' f <- tempfile(fileext = ".model")
 #' writeLines(c("0", "", "0.5", "", "9 13 4", "0.1 0.4 0.4 0.1", "", "0", "", "1", "2", "0.25 0.75"), f)
 #' rsem_model_qc(dirname(f), metadata = NULL)$sample_summary
 #' @export
-rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filename") {
+rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filename", include_error = FALSE) {
+  if (!isTRUE(include_error) && !identical(include_error, FALSE)) .stopf("`include_error` must be TRUE or FALSE.")
   samples <- if (is.null(metadata)) {
     .discover_samples(data, "model", .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
   } else {
-    .read_samples(data, metadata)
+    .read_samples(data, metadata, "model")
   }
-  parsed <- lapply(seq_len(nrow(samples)), function(i) .read_model(samples$path[[i]], samples$sample_id[[i]], samples$ref[[i]]))
+  parsed <- lapply(seq_len(nrow(samples)), function(i) {
+    .read_model(samples$path[[i]], samples$sample_id[[i]], samples$ref[[i]], error_profile = include_error)
+  })
   summary <- do.call(rbind, lapply(parsed, `[[`, "summary"))
   length_distribution <- do.call(rbind, lapply(parsed, `[[`, "length"))
   rspd_tabs <- Filter(Negate(is.null), lapply(parsed, `[[`, "rspd"))
@@ -59,11 +67,16 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
     "rsem_model_qc: %d samples; mean fragment length %s to %s; read start positions estimated for %d",
     nrow(summary), format(signif(min(summary$length_mean), 4)), format(signif(max(summary$length_mean), 4)), sum(summary$rspd_estimated)
   ))
-  list(sample_summary = summary, length_distribution = length_distribution, rspd = rspd)
+  optional <- do.call(rbind, lapply(parsed, `[[`, "read_length"))
+  if (is.null(optional)) optional <- length_distribution[FALSE, , drop = FALSE]
+  out <- list(sample_summary = summary, length_distribution = length_distribution, rspd = rspd,
+              read_length_distribution = optional)
+  if (include_error) out$sequencing_error <- do.call(rbind, lapply(parsed, `[[`, "sequencing_error"))
+  out
 }
 
 # The first sections of a .model file. Blank lines separate sections, the numbers are read in order.
-.read_model <- function(path, sample_id, ref) {
+.read_model <- function(path, sample_id, ref, error_profile = FALSE) {
   label <- sprintf("%s (sample %s)", ref, sample_id)
   tok <- scan(path, what = "", quiet = TRUE)
   pos <- 0L
@@ -88,10 +101,13 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
   forward <- take(1L, "the forward probability")
   if (forward < 0 || forward > 1) .stopf("%s: the forward probability (%s) is outside 0 to 1.", label, format(forward))
   fl <- dist("fragment length distribution")
+  rl <- NULL
   if (model_type < 2) {
     has_optional <- take(1L, "the optional read length flag")
     if (!has_optional %in% 0:1) .stopf("%s: the optional read length flag (%s) is not 0 or 1.", label, format(has_optional))
-    if (has_optional == 1) dist("read length distribution")
+    if (has_optional == 1) rl <- dist("read length distribution")
+  } else {
+    rl <- dist("mate length distribution")
   }
   est <- take(1L, "the RSPD flag")
   if (!est %in% 0:1) .stopf("%s: the RSPD flag (%s) is not 0 or 1.", label, format(est))
@@ -105,6 +121,31 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
     if (abs(sum(p) - 1) > 1e-3) .stopf("%s: the RSPD probabilities do not add up to 1.", label)
     rspd <- data.frame(sample_id = sample_id, bin = seq_len(bins), probability = p, stringsAsFactors = FALSE)
   }
+  error <- NULL
+  if (error_profile) {
+    scored <- model_type %in% c(1, 3)
+    if (scored) {
+      states <- take(1L, "the quality score model size")
+      if (states < 1 || states != floor(states)) .stopf("%s: invalid quality score model size.", label)
+      q <- take(states * (states + 1), "the quality score model")
+      if (any(q < 0 | q > 1)) .stopf("%s: invalid quality score probabilities.", label)
+    }
+    dims <- take(2L, "the sequencing error model dimensions")
+    if (dims[1L] < 1 || dims[1L] != floor(dims[1L]) || dims[2L] != 5 ||
+        (scored && dims[1L] != states)) .stopf("%s: invalid sequencing error model dimensions.", label)
+    p <- take(dims[1L] * 25, "the sequencing error probabilities")
+    if (any(p < 0 | p > 1)) .stopf("%s: invalid sequencing error probabilities.", label)
+    bases <- c("A", "C", "G", "T", "N")
+    rows <- matrix(p, ncol = 5L, byrow = TRUE)
+    mass <- rowSums(rows)
+    if (any(mass != 0 & abs(mass - 1) > 1e-3)) .stopf("%s: sequencing error probabilities do not sum to 1.", label)
+    same <- rows[cbind(seq_len(nrow(rows)), rep(seq_len(5L), dims[1L]))]
+    error <- data.frame(sample_id = sample_id, model_type = model_type,
+                        axis = if (scored) "quality_score" else "read_position",
+                        index = rep(seq_len(dims[1L]) - 1L, each = 5L),
+                        reference_base = rep(bases, dims[1L]),
+                        error_probability = ifelse(mass > 0, pmax(0, mass - same), NA_real_))
+  }
   mu <- sum(fl$len * fl$prob)
   list(
     summary = data.frame(
@@ -113,7 +154,9 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
       rspd_estimated = est == 1, rspd_bins = as.integer(bins), stringsAsFactors = FALSE
     ),
     length = data.frame(sample_id = sample_id, length = fl$len, probability = fl$prob, stringsAsFactors = FALSE),
-    rspd = rspd
+    rspd = rspd,
+    read_length = if (!is.null(rl)) data.frame(sample_id = sample_id, length = rl$len, probability = rl$prob),
+    sequencing_error = error
   )
 }
 
@@ -137,6 +180,9 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
 #' is for comparing samples of one data set, not a quality threshold.
 #'
 #' @inheritParams rsem_mapping_qc
+#' @param transcript_count Optional transcript counts for the samples, in
+#'   sample order or named by sample ID. The noise component is counted
+#'   separately.
 #' @return A data frame with one row per sample: `sample_id`,
 #'   `n_components` (the number of values per line, the noise and the
 #'   transcripts), `noise_fraction` (third line) and `noise_fraction_uncorrected`
@@ -146,11 +192,11 @@ rsem_model_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
 #' writeLines(c("3", "0.1 0.5 0.4", "0.125 0.5 0.375"), f)
 #' rsem_noise_qc(dirname(f), metadata = NULL)
 #' @export
-rsem_noise_qc <- function(data = "data", metadata = NULL, sample_from = "filename") {
+rsem_noise_qc <- function(data = "data", metadata = NULL, sample_from = "filename", transcript_count = NULL) {
   samples <- if (is.null(metadata)) {
     .discover_samples(data, "theta", .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
   } else {
-    .read_samples(data, metadata)
+    .read_samples(data, metadata, "theta")
   }
   rows <- lapply(seq_len(nrow(samples)), function(i) {
     label <- sprintf("%s (sample %s)", samples$ref[[i]], samples$sample_id[[i]])
@@ -168,6 +214,47 @@ rsem_noise_qc <- function(data = "data", metadata = NULL, sample_from = "filenam
   })
   out <- do.call(rbind, rows)
   rownames(out) <- NULL
+  if (is.null(transcript_count) && inherits(metadata, "rsem_manifest")) {
+    iso <- .manifest_samples(metadata, "isoform", optional = TRUE)
+    idx <- if (!is.null(iso)) match(out$sample_id, iso$sample_id)
+    present <- which(!is.na(idx))
+    for (j in present) {
+      tx <- .fread_rsem(iso$path[idx[j]], select = "transcript_id", colClasses = "character")
+      if (out$n_components[j] != nrow(tx) + 1L) {
+        .stopf("Sample '%s': .theta component count must equal transcript count plus one.", out$sample_id[j])
+      }
+    }
+  }
+  if (!is.null(transcript_count)) {
+    if (!is.numeric(transcript_count) || length(transcript_count) != nrow(out) ||
+        any(!is.finite(transcript_count) | transcript_count < 0 | transcript_count != floor(transcript_count))) {
+      .stopf("`transcript_count` needs one nonnegative integer per sample.")
+    }
+    if (!is.null(names(transcript_count))) {
+      if (anyDuplicated(names(transcript_count)) || !setequal(names(transcript_count), out$sample_id)) {
+        .stopf("Names of `transcript_count` must match the sample IDs.")
+      }
+      transcript_count <- transcript_count[out$sample_id]
+    }
+    wrong <- out$n_components != transcript_count + 1
+    if (any(wrong)) .stopf(".theta component count must equal transcript count plus one for: %s.", toString(out$sample_id[wrong]))
+  }
   message(sprintf("rsem_noise_qc: %d samples; noise fraction %s to %s", nrow(out), format(signif(min(out$noise_fraction), 3)), format(signif(max(out$noise_fraction), 3))))
   out
+}
+
+#' Summarize the RSEM sequencing error model
+#'
+#' @inheritParams rsem_mapping_qc
+#' @return One row per sample, reference base, and zero-based position or
+#'   quality score index. Error probability is the probability mass on bases
+#'   different from the modeled reference base. Unestimated rows give NA.
+#' @export
+rsem_model_error_profile <- function(data = "data", metadata = NULL, sample_from = "filename") {
+  samples <- if (is.null(metadata)) {
+    .discover_samples(data, "model", .choice(sample_from, c("filename", "parent_dir"), "sample_from"))
+  } else .read_samples(data, metadata, "model")
+  do.call(rbind, lapply(seq_len(nrow(samples)), function(i) {
+    .read_model(samples$path[[i]], samples$sample_id[[i]], samples$ref[[i]], error_profile = TRUE)$sequencing_error
+  }))
 }

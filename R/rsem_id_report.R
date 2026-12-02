@@ -12,6 +12,8 @@
 #'
 #' @param x A table from [rsem_read()] or a function that keeps its `"gene_ids"`
 #'   attribute.
+#' @param impact Include per-sample values and, for additive linear data, the
+#'   fraction of each sample total in merged rows as an attribute.
 #' @return A data frame with one row per merged row: `gene` (the row name),
 #'   `n_ids`, and `gene_ids` (the IDs, separated by commas). It has no rows
 #'   when nothing was merged.
@@ -21,7 +23,12 @@
 #' rsem_id_report(x)
 #' }
 #' @export
-rsem_id_report <- function(x) {
+rsem_id_report <- function(x, impact = FALSE) {
+  if (inherits(x, "rsem_assays")) {
+    rsem_validate(x)
+    x <- x[[1L]]
+  }
+  if (!isTRUE(impact) && !identical(impact, FALSE)) .stopf("`impact` must be TRUE or FALSE.")
   ids <- attr(x, "gene_ids")
   if (!is.data.frame(ids) || !all(c("gene", "gene_id") %in% names(ids))) {
     .stopf("`x` has no \"gene_ids\" attribute; use a table from rsem_read().")
@@ -38,6 +45,17 @@ rsem_id_report <- function(x) {
   )
   out <- out[order(-out$n_ids, out$gene), , drop = FALSE]
   rownames(out) <- NULL
+  if (impact) {
+    m <- .expr_matrix(x, nonnegative = FALSE, allow_na = TRUE)
+    values <- m[out$gene, , drop = FALSE]
+    expr <- attr(x, "expr", exact = TRUE)
+    share <- NULL
+    if (any(expr %in% c("count", "tpm", "fpkm", "pme_count", "pme_tpm", "pme_fpkm"))) {
+      total <- colSums(m)
+      share <- ifelse(is.finite(total) & total > 0, colSums(values) / total, NA_real_)
+    }
+    attr(out, "impact") <- list(expr = expr, merged_values = values, merged_share = share)
+  }
   message(sprintf("rsem_id_report: %d of %d rows combine several gene IDs", nrow(out), nrow(x)))
   out
 }
