@@ -188,7 +188,7 @@ More: [function reference](https://daikikumakura.github.io/rsemverse/reference/)
 
 ## Citation
 
-Kumakura, D. (2026). *rsemverse: From RSEM Results to Analysis-Ready Gene Tables* [Software]. [DOI: 10.5281/zenodo.24210459](https://doi.org/10.5281/zenodo.24210459).
+Kumakura, D. (2026). *rsemverse: From RSEM results to analysis-ready gene tables* [Computer software]. Zenodo. [https://doi.org/10.5281/zenodo.24210459](https://doi.org/10.5281/zenodo.24210459)
 
 Citation metadata: [CITATION.cff](CITATION.cff).
 
