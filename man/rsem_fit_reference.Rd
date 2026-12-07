@@ -12,7 +12,9 @@ rsem_fit_reference(
   metadata = NULL,
   group = NULL,
   transform = "log2",
-  pseudocount = 1
+  pseudocount = 1,
+  method = "sd",
+  sd_floor = 0
 )
 
 rsem_apply_reference(x, reference, zero_sd = "na")
@@ -39,6 +41,12 @@ the mean and standard deviation) or \code{"none"}.}
 
 \item{pseudocount}{For \code{"log2"}. Default 1.}
 
+\item{method}{\code{"sd"} (the default; mean and standard deviation) or \code{"mad"}
+(median and scaled median absolute deviation).}
+
+\item{sd_floor}{Lower limit for a positive reference spread, on the scale
+after \code{transform}. Default 0 (no limit).}
+
 \item{zero_sd}{\code{"na"} (the default) or \code{"drop"}, for genes whose reference
 standard deviation is 0.}
 
@@ -46,8 +54,9 @@ standard deviation is 0.}
 }
 \value{
 \code{\link[=rsem_fit_reference]{rsem_fit_reference()}}: an object of class \code{rsem_reference}, a list
-with \code{mean}, \code{sd} (named by gene), \code{samples} (the reference sample IDs),
-\code{transform} and \code{pseudocount}. \code{\link[=rsem_apply_reference]{rsem_apply_reference()}} and
+with \code{mean} and \code{sd} (named by gene; the median and scaled MAD with
+\code{method = "mad"}), \code{samples} (the reference sample IDs), \code{transform},
+\code{pseudocount}, \code{method} and \code{sd_floor}. \code{\link[=rsem_apply_reference]{rsem_apply_reference()}} and
 \code{\link[=rsem_reference_scale]{rsem_reference_scale()}}: a data frame of z-scores in the layout of \code{x},
 with the reference in the attribute \code{"reference"}.
 }
@@ -76,7 +85,16 @@ example zero in every reference sample) has no z-score. With
 \code{zero_sd = "na"} (the default) its row is \code{NA}; with \code{"drop"} it is
 removed. Nothing is smoothed or borrowed from other genes.
 \item The reference needs at least two samples; one sample has no standard
-deviation.
+deviation. With fewer than five, the message notes that the standard
+deviations are unstable: a gene that happens to vary little in the
+reference gets very large z-scores.
+\item \code{method = "mad"} uses the median and the median absolute deviation
+(scaled by 1.4826, so that it estimates the standard deviation for normal
+data) instead of the mean and standard deviation, so that one outlying
+reference sample does not move every z-score.
+\item \code{sd_floor} (default 0, off) raises any positive reference spread below it
+to \code{sd_floor}, which limits the z-scores of genes that barely vary in the
+reference. A spread of exactly 0 is still handled by \code{zero_sd}.
 \item Genes of the reference missing from the new table are reported; genes of
 the new table missing from the reference are removed and reported.
 \item The new table must be on the same scale as the table the reference was

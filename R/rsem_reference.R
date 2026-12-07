@@ -21,7 +21,16 @@
 #'   `zero_sd = "na"` (the default) its row is `NA`; with `"drop"` it is
 #'   removed. Nothing is smoothed or borrowed from other genes.
 #' * The reference needs at least two samples; one sample has no standard
-#'   deviation.
+#'   deviation. With fewer than five, the message notes that the standard
+#'   deviations are unstable: a gene that happens to vary little in the
+#'   reference gets very large z-scores.
+#' * `method = "mad"` uses the median and the median absolute deviation
+#'   (scaled by 1.4826, so that it estimates the standard deviation for normal
+#'   data) instead of the mean and standard deviation, so that one outlying
+#'   reference sample does not move every z-score.
+#' * `sd_floor` (default 0, off) raises any positive reference spread below it
+#'   to `sd_floor`, which limits the z-scores of genes that barely vary in the
+#'   reference. A spread of exactly 0 is still handled by `zero_sd`.
 #' * Genes of the reference missing from the new table are reported; genes of
 #'   the new table missing from the reference are removed and reported.
 #' * The new table must be on the same scale as the table the reference was
@@ -41,13 +50,18 @@
 #' @param transform `"log2"` (the default; `log2(value + pseudocount)` before
 #'   the mean and standard deviation) or `"none"`.
 #' @param pseudocount For `"log2"`. Default 1.
+#' @param method `"sd"` (the default; mean and standard deviation) or `"mad"`
+#'   (median and scaled median absolute deviation).
+#' @param sd_floor Lower limit for a positive reference spread, on the scale
+#'   after `transform`. Default 0 (no limit).
 #' @param zero_sd `"na"` (the default) or `"drop"`, for genes whose reference
 #'   standard deviation is 0.
 #' @param ... Passed from [rsem_reference_scale()] to [rsem_fit_reference()].
 #'
 #' @return [rsem_fit_reference()]: an object of class `rsem_reference`, a list
-#'   with `mean`, `sd` (named by gene), `samples` (the reference sample IDs),
-#'   `transform` and `pseudocount`. [rsem_apply_reference()] and
+#'   with `mean` and `sd` (named by gene; the median and scaled MAD with
+#'   `method = "mad"`), `samples` (the reference sample IDs), `transform`,
+#'   `pseudocount`, `method` and `sd_floor`. [rsem_apply_reference()] and
 #'   [rsem_reference_scale()]: a data frame of z-scores in the layout of `x`,
 #'   with the reference in the attribute `"reference"`.
 #'
@@ -61,9 +75,12 @@
 #'   head(z)
 #' }
 #' @export
-rsem_fit_reference <- function(x, reference, metadata = NULL, group = NULL, transform = "log2", pseudocount = 1) {
+rsem_fit_reference <- function(x, reference, metadata = NULL, group = NULL, transform = "log2", pseudocount = 1,
+                               method = "sd", sd_floor = 0) {
   if (missing(reference)) .stopf("`reference` is required: sample IDs, or group values with `metadata` and `group`.")
   transform <- .choice(transform, c("log2", "none"), "transform")
+  method <- .choice(method, c("sd", "mad"), "method")
+  sd_floor <- .number(sd_floor, "sd_floor", lower = 0)
   if (transform == "log2" && "log2" %in% attr(x, "transform", exact = TRUE)) {
     .stopf("`x` is already log2-transformed (rsem_transform()); use transform = \"none\" so that it is not transformed twice.")
   }
@@ -91,17 +108,28 @@ rsem_fit_reference <- function(x, reference, metadata = NULL, group = NULL, tran
   }
   pseudocount <- .number(pseudocount, "pseudocount", lower = 0)
   r <- .ref_transform(m[, samples, drop = FALSE], transform, pseudocount)
-  mu <- rowMeans(r)
-  s <- sqrt(rowSums((r - mu)^2) / (ncol(r) - 1))
+  if (method == "sd") {
+    mu <- rowMeans(r)
+    s <- sqrt(rowSums((r - mu)^2) / (ncol(r) - 1))
+  } else {
+    mu <- apply(r, 1L, stats::median)
+    s <- 1.4826 * apply(abs(r - mu), 1L, stats::median)
+  }
   s[s <= sqrt(.Machine$double.eps) * pmax(1, abs(mu))] <- 0
+  floored <- s > 0 & s < sd_floor
+  s[floored] <- sd_floor
   message(sprintf(
-    "rsem_fit_reference: %s genes, %d reference samples (%s); %s; %s genes with standard deviation 0",
+    "rsem_fit_reference: %s genes, %d reference samples (%s); %s; %s; %s genes with spread 0%s%s",
     .fmt(length(mu)), length(samples), paste(samples, collapse = ", "),
     if (transform == "log2") sprintf("log2(value + %s)", format(pseudocount)) else "no transformation",
-    .fmt(sum(s == 0))
+    if (method == "sd") "mean and standard deviation" else "median and scaled MAD",
+    .fmt(sum(s == 0)),
+    if (sd_floor > 0) sprintf("; %s genes raised to sd_floor = %s", .fmt(sum(floored)), format(sd_floor)) else "",
+    if (length(samples) < 5L) "; fewer than 5 reference samples: spreads are unstable" else ""
   ))
   structure(
     list(mean = mu, sd = s, samples = samples, transform = transform, pseudocount = pseudocount,
+         method = method, sd_floor = sd_floor,
          input = .reference_input(x), genes = rownames(m), row_ids = .reference_ids(x, m)),
     class = "rsem_reference"
   )
@@ -142,6 +170,8 @@ rsem_apply_reference <- function(x, reference, zero_sd = "na") {
   attr(res, "reference_genes") <- list(missing = setdiff(genes, rownames(m)),
                                         extra = setdiff(rownames(m), genes))
   .record_step_params(res, list(transform = reference$transform, pseudocount = reference$pseudocount,
+                                method = if (is.null(reference$method)) "sd" else reference$method,
+                                sd_floor = if (is.null(reference$sd_floor)) 0 else reference$sd_floor,
                                 zero_sd = zero_sd, reference_samples = reference$samples))
 }
 

@@ -1,3 +1,10 @@
+# rsemverse (development version)
+
+* `rsem_fit_reference()` gains `method = "mad"` (median and scaled median
+  absolute deviation, robust to one outlying reference sample) and
+  `sd_floor` (lower limit for a positive reference spread). Its message notes
+  when the reference has fewer than five samples. Defaults are unchanged.
+
 # rsemverse 0.9.0
 
 * RSEM readers share a strict parser and multi-assay import parses each result
