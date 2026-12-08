@@ -203,3 +203,21 @@ test_that("isoform usage marks incomplete denominators and tied dominant transcr
   partial <- suppressMessages(rsem_isoform_usage(m[1, , drop = FALSE], map, allow_partial = TRUE))
   expect_false(partial$denominator_complete)
 })
+
+test_that("reference z-scores support median/MAD and a spread floor", {
+  m <- matrix(c(10, 12, 11, 100, 20,
+                5, 5.5, 6, 5.2, 9), nrow = 2, byrow = TRUE,
+              dimnames = list(c("g1", "g2"), c("a", "b", "c", "d", "e")))
+  x <- as.data.frame(m)
+  ref <- suppressMessages(rsem_fit_reference(x, c("a", "b", "c", "d"), transform = "none", method = "mad"))
+  expect_equal(unname(ref$mean), c(median(m[1, 1:4]), median(m[2, 1:4])))
+  expect_equal(unname(ref$sd), c(stats::mad(m[1, 1:4]), stats::mad(m[2, 1:4])))
+  expect_identical(ref$method, "mad")
+  z <- suppressMessages(rsem_apply_reference(x, ref))
+  expect_equal(z["g1", "e"], (20 - median(m[1, 1:4])) / stats::mad(m[1, 1:4]))
+  fl <- suppressMessages(rsem_fit_reference(x, c("a", "b", "c", "d"), transform = "none", sd_floor = 50))
+  expect_equal(unname(fl$sd[2]), 50)
+  expect_message(rsem_fit_reference(x, c("a", "b"), transform = "none"), "fewer than 5")
+  expect_error(rsem_fit_reference(x, c("a", "b"), method = "x"))
+  expect_error(rsem_fit_reference(x, c("a", "b"), sd_floor = -1))
+})

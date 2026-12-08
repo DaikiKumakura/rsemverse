@@ -12,6 +12,10 @@ tables that plots, scores and downstream tools need. Every step takes a table an
 table, so steps chain with `|>` the way tidyverse functions do, and each step prints one line
 about what it did.
 
+It is meant for existing RSEM results (for example STAR-RSEM pipelines and public data
+sets quantified with RSEM). For new salmon or kallisto quantifications, tximport and tximeta
+are the usual route.
+
 <a id="install"></a>
 
 ## Installation
