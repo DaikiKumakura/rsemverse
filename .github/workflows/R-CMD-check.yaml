@@ -34,7 +34,8 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::rcmdcheck, bioc::org.Hs.eg.db, bioc::org.Mm.eg.db
+          # BiocParallel 1.44 and 1.46 do not compile with BH 1.93 (Bioconductor/BiocParallel#290).
+          extra-packages: any::rcmdcheck, bioc::org.Hs.eg.db, bioc::org.Mm.eg.db, cran::BH@1.90.0-1
           needs: check
 
       - uses: r-lib/actions/check-r-package@v2
